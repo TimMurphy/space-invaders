@@ -7,14 +7,12 @@ specification.
 
 ## Status
 
-| Platform        | Window   | Sound    |
-| --------------- | -------- | -------- |
-| Linux (X11)     | Done     | ALSA     |
-| Linux (Wayland) | Not yet* | ALSA     |
-| Windows         | Not yet  | Not yet  |
-| macOS           | Not yet  | Not yet  |
-
-\* On Wayland desktops the game currently runs through XWayland.
+| Platform        | Window  | Sound   |
+| --------------- | ------- | ------- |
+| Linux (X11)     | Done    | ALSA    |
+| Linux (Wayland) | Done    | ALSA    |
+| Windows         | Not yet | Not yet |
+| macOS           | Not yet | Not yet |
 
 ## Building and running (Linux)
 
@@ -23,6 +21,13 @@ You need [Rust](https://rustup.rs) and the ALSA development files:
 ```sh
 sudo apt install libasound2-dev pkg-config   # Debian/Ubuntu
 cargo run --release
+```
+
+The game uses Wayland when `WAYLAND_DISPLAY` is set and X11 otherwise. To force one:
+
+```sh
+cargo run --release -- --backend=x11       # or --backend=wayland
+SPACE_INVADERS_BACKEND=x11 cargo run --release
 ```
 
 ## Controls
