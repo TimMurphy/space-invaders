@@ -57,7 +57,7 @@ Rules to replicate include (not exhaustive):
 
 - `coin_info = off` hides the "*1 PLAYER  1 COIN" and "*2 PLAYERS 2 COINS" lines on the insert-coin screen.
 - The format is `name = value` lines, with `#` comments. If the file is missing, the game creates it with the defaults and explanatory comments. Unknown settings and bad values are reported on stderr and that setting keeps its default.
-- DIP4 (the board's power-on self-test) and the tilt switch are not emulated.
+- DIP4 (the board's power-on self-test) is not emulated. Tilt is out of scope (§6).
 
 ## 3. Controls
 
@@ -121,7 +121,7 @@ Rules to replicate include (not exhaustive):
 
 ## 6. Out of Scope
 
-TBD
+- **Tilt:** the cabinet's tilt switch and the original's tilt handling (ending the game with "TILT") are not implemented.
 
 ## 7. Open Questions
 
@@ -147,3 +147,4 @@ TBD
 - 2026-12-20 — Recorded provisional overlay band rows. Corrected the march description: its tempo follows the number of invaders left.
 - 2026-12-20 — Linux backend override named: `--backend=x11|wayland` flag or `SPACE_INVADERS_BACKEND`. An automatically chosen Wayland backend falls back to X11 if it fails.
 - 2026-12-20 — Added operator settings (the original's DIP switches: ships, extra-ship score, coin info), set in a `settings` file, not changeable in game.
+- 2026-12-20 — Tilt is out of scope.
