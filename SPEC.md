@@ -84,7 +84,7 @@ Rules to replicate include (not exhaustive):
   - **Lower band (player cannon and shields):** green
   - **Bottom row (lives and credits):** green under the reserve-cannon icons on the left; white elsewhere
 - The overlay is a fixed function of screen position, not a property of the sprite. A sprite changes colour as it moves between bands; for example, a bullet turns red as it passes through the top band.
-- Provisional band boundaries (rows, y from the top; to be confirmed against the original cabinet):
+- Band boundaries (rows, y from the top):
   - **Red:** rows 32–63
   - **Green:** rows 184–239, plus rows 240–255 for x < 136 (the lives area)
 
@@ -125,7 +125,7 @@ Rules to replicate include (not exhaustive):
 
 ## 7. Open Questions
 
-- Exact overlay band boundaries (rows), taken from the original cabinet. Provisional values are in §4.
+None.
 
 ## Changelog
 
@@ -148,3 +148,4 @@ Rules to replicate include (not exhaustive):
 - 2026-12-20 — Linux backend override named: `--backend=x11|wayland` flag or `SPACE_INVADERS_BACKEND`. An automatically chosen Wayland backend falls back to X11 if it fails.
 - 2026-12-20 — Added operator settings (the original's DIP switches: ships, extra-ship score, coin info), set in a `settings` file, not changeable in game.
 - 2026-12-20 — Tilt is out of scope.
+- 2026-12-20 — Overlay band rows confirmed as final (red 32–63; green 184–239, plus 240–255 for x < 136). No open questions remain.
