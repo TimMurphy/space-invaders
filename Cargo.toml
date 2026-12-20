@@ -1,0 +1,11 @@
+[package]
+name = "space-invaders"
+version = "0.1.0"
+edition = "2024"
+
+[dependencies]
+
+[target.'cfg(target_os = "linux")'.dependencies]
+alsa = "0.12"
+libc = "0.2"
+x11rb = { version = "0.14", features = ["shm", "xkb"] }
