@@ -6,9 +6,14 @@ use std::{env, fs, io};
 const APP_DIR: &str = "space-invaders";
 const FILE: &str = "highscore";
 
+/// The game's per-user data folder, or None if the home/data directory can't be found.
+pub fn app_dir() -> Option<PathBuf> {
+    data_dir().map(|d| d.join(APP_DIR))
+}
+
 /// Where the high score lives, or None if the home/data directory can't be found.
 pub fn path() -> Option<PathBuf> {
-    data_dir().map(|d| d.join(APP_DIR).join(FILE))
+    app_dir().map(|d| d.join(FILE))
 }
 
 fn non_empty(var: &str) -> Option<PathBuf> {

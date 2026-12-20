@@ -68,3 +68,20 @@ The game opens in macOS's native fullscreen. Escape or Cmd+Q quits.
 | Escape            | Quit                                 |
 
 Keys are matched by position, so they're in the same place on any keyboard layout.
+
+## Operator settings
+
+The original's DIP switches live in a `settings` file next to the high score. It's created
+with the defaults the first time the game runs:
+
+| OS      | Settings file                                           |
+| ------- | ------------------------------------------------------- |
+| Linux   | `~/.local/share/space-invaders/settings`                |
+| Windows | `%APPDATA%\space-invaders\settings`                     |
+| macOS   | `~/Library/Application Support/space-invaders/settings` |
+
+```
+ships = 3          # 3, 4, 5 or 6
+extra_ship = 1500  # 1500 or 1000
+coin_info = on     # show the coin table on the insert-coin screen
+```
