@@ -7,14 +7,14 @@ specification.
 
 ## Status
 
-| Platform        | Window   | Sound    |
-| --------------- | -------- | -------- |
-| Linux (X11)     | Done     | ALSA     |
-| Linux (Wayland) | Done     | ALSA     |
-| Windows         | Win32\*  | WASAPI\* |
-| macOS           | Not yet  | Not yet  |
+| Platform        | Window   | Sound         |
+| --------------- | -------- | ------------- |
+| Linux (X11)     | Done     | ALSA          |
+| Linux (Wayland) | Done     | ALSA          |
+| Windows         | Win32\*  | WASAPI\*      |
+| macOS           | Cocoa\*  | Core Audio\*  |
 
-\* Compiles, but hasn't been run on Windows yet.
+\* Compiles, but hasn't been run on that operating system yet.
 
 ## Building and running (Linux)
 
@@ -43,6 +43,17 @@ cargo run --release
 
 Release builds don't open a console window. When started from a terminal, warnings still
 appear there; fatal errors also show a message box.
+
+## Building and running (macOS)
+
+You need [Rust](https://rustup.rs) and the Xcode command line tools
+(`xcode-select --install`). Then:
+
+```sh
+cargo run --release
+```
+
+The game opens in macOS's native fullscreen. Escape or Cmd+Q quits.
 
 ## Controls
 

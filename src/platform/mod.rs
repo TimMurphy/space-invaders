@@ -10,6 +10,11 @@ mod linux;
 #[cfg(target_os = "linux")]
 pub use linux::{open_window, run_audio};
 
+#[cfg(target_os = "macos")]
+mod macos;
+#[cfg(target_os = "macos")]
+pub use macos::{open_window, run_audio};
+
 #[cfg(windows)]
 mod win32;
 #[cfg(windows)]
