@@ -69,12 +69,14 @@ Rules to replicate include (not exhaustive):
   - **Lower band (player cannon and shields):** green
   - **Bottom row (lives and credits):** green under the reserve-cannon icons on the left; white elsewhere
 - The overlay is a fixed function of screen position, not a property of the sprite. A sprite changes colour as it moves between bands; for example, a bullet turns red as it passes through the top band.
-- Exact band boundaries (in rows) are TBD and will be taken from the original cabinet.
+- Provisional band boundaries (rows, y from the top; to be confirmed against the original cabinet):
+  - **Red:** rows 32–63
+  - **Green:** rows 184–239, plus rows 240–255 for x < 136 (the lives area)
 
 ### Audio
 
 - Audio replicates the original arcade's sound set and triggers exactly:
-  - Four-note descending "march" bass, one note per formation step, so it speeds up with the invaders
+  - Four-note descending "march" bass, whose tempo follows the original's table of invaders remaining, so it speeds up as invaders are destroyed
   - UFO (mystery ship) siren, looping while the UFO is on screen
   - Player shot
   - Invader hit
@@ -108,7 +110,8 @@ TBD
 
 ## 7. Open Questions
 
-- Exact overlay band boundaries (rows), taken from the original cabinet.
+- Exact overlay band boundaries (rows), taken from the original cabinet. Provisional values are in §4.
+
 ## Changelog
 
 - 2026-12-20 — Initial spec skeleton created.
@@ -126,3 +129,4 @@ TBD
 - 2026-12-20 — Audio output is self-written per OS: WASAPI on Windows, Core Audio on macOS. No audio-abstraction crates.
 - 2026-12-20 — Linux audio uses ALSA only.
 - 2026-12-20 — The game runs silently if audio is unavailable.
+- 2026-12-20 — Recorded provisional overlay band rows. Corrected the march description: its tempo follows the number of invaders left.
