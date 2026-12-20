@@ -4,13 +4,23 @@ How this project got from an empty repository to a working game in one day, 20 D
 2026. Times are AEDT and come from the commits and pull requests. Steps that left neither
 have no time; they're listed in order.
 
+## Who did what
+
+Everything here was done by Claude Code, an AI coding assistant. That covers the spec
+text, all the code and tests, the ROM research, the testing, the commits and the pull
+requests. Tim's part was answering Claude's questions, plus one-line go-aheads such as
+"implement", "merge the pr" and "go ahead". Each design decision in the spec was Tim's
+answer to a question Claude asked. Claude worked out how to build it and checked the
+result.
+
 ## Morning: the specification
 
 **10:05 — Initial commit.** An empty repository with a README, licence and Rust
 `.gitignore`.
 
-**Writing the spec.** [SPEC.md](SPEC.md) was built up one decision at a time, each
-recorded in its changelog:
+**Writing the spec.** [SPEC.md](SPEC.md) was built up one question at a time. Claude
+asked a question and Tim answered it. Claude then recorded each answer in the spec and
+its changelog. These were the decisions:
 
 - **Platform:** native desktop on Linux, Windows and macOS, with no game or rendering
   libraries. Each OS's own window and sound system is called directly.
