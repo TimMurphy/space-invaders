@@ -40,14 +40,18 @@ impl Screen {
         }
     }
 
+    pub fn get(&self, x: i32, y: i32) -> bool {
+        (0..W).contains(&x) && (0..H).contains(&y) && self.px[(y * W + x) as usize] != 0
+    }
+
     /// Draws text in 8-pixel cells starting at (x, y).
     pub fn text(&mut self, x: i32, y: i32, s: &str) {
         for (i, c) in s.chars().enumerate() {
             let cx = x + i as i32 * 8;
-            for (row, bits) in font::glyph(c).iter().enumerate() {
-                for col in 0..5 {
-                    if bits & (0x10 >> col) != 0 {
-                        self.set(cx + 1 + col, y + row as i32);
+            for (col, bits) in font::glyph(c).iter().enumerate() {
+                for row in 0..8 {
+                    if bits & (0x80 >> row) != 0 {
+                        self.set(cx + col as i32, y + row);
                     }
                 }
             }

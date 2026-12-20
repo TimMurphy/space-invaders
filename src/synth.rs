@@ -30,7 +30,7 @@ fn duration(kind: Sfx) -> f32 {
         Sfx::Shot => 0.35,
         Sfx::InvaderDie => 0.30,
         Sfx::PlayerDie => 1.4,
-        Sfx::March(_) => 0.14,
+        Sfx::March(_) => 0.10, // held 4 frames ($1767) plus the circuit's ring-out
         Sfx::UfoHit => 1.0,
         Sfx::ExtraLife => 1.1,
         Sfx::UfoOn | Sfx::UfoOff => 0.0,

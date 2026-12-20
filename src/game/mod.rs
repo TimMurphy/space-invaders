@@ -1,8 +1,12 @@
-//! Game logic, modelled on the 1978 arcade original.
+//! Game logic, modelled on the 1978 arcade original's ROM.
 //!
 //! The game advances one fixed step per call to [`Game::update`] (60 per second) and draws
 //! itself onto a 224x256 monochrome [`Screen`]. It knows nothing about windows or sound
 //! devices: input comes in as an [`Input`] and sound requests go out as [`Sfx`] values.
+//!
+//! Rules, positions and timings follow Computer Archeology's annotated disassembly of the
+//! original code; `$xxxx` comments cite ROM addresses. ROM coordinates convert to ours as
+//! x = Xr - 32 and, for an 8-pixel-tall image, y_top = 248 - Yr.
 
 pub mod font;
 pub mod screen;
@@ -40,52 +44,86 @@ pub enum Sfx {
 }
 
 // Screen layout (y grows downwards).
+/// Player row (Yr $20).
 pub const PLAYER_Y: i32 = 216;
+/// Player limits (Xr $30..=$D9, $038F/$0382). The player starts and respawns at the left.
 pub const PLAYER_MIN_X: i32 = 16;
 pub const PLAYER_MAX_X: i32 = 185;
 pub const SHIELD_Y: i32 = 192;
 const SHIELD_H: i32 = 16;
 const SHIELD_XS: [i32; 4] = [32, 77, 122, 167];
+/// The ground line ($01CF).
 pub const GROUND_Y: i32 = 239;
+/// Saucer row (Yr $D0) and its start/exit columns (Xr $29/$E0, removed outside $28..$E0).
 const SAUCER_Y: i32 = 40;
+const SAUCER_LEFT_START: i32 = 9;
+const SAUCER_RIGHT_START: i32 = 192;
 const SAUCER_MIN_X: i32 = 8;
-const SAUCER_MAX_X: i32 = 200;
-/// The player's shot blows up when it reaches this row.
-const SHOT_TOP: i32 = 32;
+const SAUCER_MAX_X: i32 = 192;
+/// The saucer countdown only runs once the rack is below its first-rack height ($0916).
+const SAUCER_GATE_Y: i32 = 128;
+/// Top pixel of a newly fired player shot (Yr $28).
+const PSHOT_START_Y: i32 = 212;
+/// The player's shot blows up once its top reaches this row (Yr $D8, $14E4).
+const PSHOT_TOP_Y: i32 = 36;
+/// An alien shot ends once its top passes below this row (Yr < $15, $05F3).
+const ASHOT_GROUND_Y: i32 = 227;
+/// An alien shot can only hit the player while its top is in these rows (Yr $1E-$26).
+const ASHOT_PLAYER_ROWS: std::ops::RangeInclusive<i32> = 210..=218;
 const RACK_START_X: i32 = 24;
-const RACK_LEFT_EDGE: i32 = 8;
-const RACK_RIGHT_EDGE: i32 = 198;
-/// Bottom alien row's y for the first wave.
+/// Columns RackBump scans for lit pixels ($159E/$15B7), and the rows scanned.
+const RACK_LEFT_SCAN_X: i32 = 9;
+const RACK_RIGHT_SCAN_X: i32 = 213;
+const RACK_SCAN_ROWS: std::ops::Range<i32> = 40..224;
+/// An alien selected below this row means the invaders have landed (Yr < $28, $016B).
+const INVADED_Y: i32 = 208;
+/// Bottom alien row's y for the first rack (Yr $78).
 pub const FIRST_WAVE_Y: i32 = 128;
-/// Bottom alien row's y for later waves, cycling.
+/// Bottom alien row's y for racks 2-9, cycling (AlienStartTable $1DA3).
 pub const WAVE_Y: [i32; 8] = [152, 168, 176, 176, 176, 184, 184, 184];
 
-// Timings, in frames.
+// Timings, in frames unless noted.
 const SAUCER_TIME: u32 = 0x600;
-const INTRO_FRAMES: u32 = 128;
-const DEATH_ANIM_FRAMES: u32 = 90;
-const DEATH_FRAMES: u32 = 150;
-const WAVE_CLEAR_FRAMES: u32 = 90;
-const PLAYER_OVER_FRAMES: u32 = 150;
-const GAME_OVER_FRAMES: u32 = 240;
-const DEMO_MAX_FRAMES: u32 = 60 * 60;
+/// Saucer hit sequence, in saucer ticks (one per 3 frames): explosion from $1F, score at $18.
+const SAUCER_HIT_TICKS: u32 = 0x20;
+const SAUCER_SCORE_TICK: u32 = 0x18;
+/// "PLAY PLAYER<n>" prompt ($08A4).
+const PROMPT_FRAMES: u32 = 176;
+/// The player object's start delay ($1B10 mirror: $0080).
+const PLAYER_DELAY: u32 = 128;
+/// Aliens can't fire until this long after the player appears ($206A = $30).
+const ALIEN_FIRE_DELAY: u32 = 48;
+/// Player blow-up: 12 image changes, 5 frames apart ($02A7, $2017 = $0C).
+const DEATH_STEP: u32 = 5;
+const DEATH_FRAMES: u32 = DEATH_STEP * 12;
+const ALIEN_EXPLOSION_FRAMES: u32 = 16;
+const PSHOT_EXPLOSION_FRAMES: u32 = 16;
+/// Alien shot blow-up counter ($2078 starts at 4).
+const ASHOT_BLOW: u32 = 4;
+const RACK_CLEAR_FRAMES: u32 = 48;
+const SHORT_DELAY: u32 = 64;
+const LONG_DELAY: u32 = 128;
+/// Delay before the first march note ($2096 = $40).
+const FIRST_MARCH_DELAY: u32 = 64;
 const TYPE_FRAMES: u32 = 6;
 
 pub const ALIENS: usize = 55;
 const COLS: usize = 11;
 
-/// Mystery ship scores, indexed by the number of shots fired (including the hit) mod 15.
+/// Mystery ship scores (SaucerScrTab $1D54). Only 15 of its 16 entries are reachable.
 pub const SAUCER_SCORES: [u32; 15] = [
     100, 50, 50, 100, 150, 100, 100, 50, 300, 100, 100, 100, 50, 150, 100,
 ];
 
-/// Columns (1-based) used by the plunger (from index 0) and squiggly (from index 6) shots.
+/// Columns (1-based) used by the plunger (from index 0) and squiggly (from index 6) shots
+/// (ColFireTable $1D00).
 const COL_FIRE: [usize; 21] = [
     1, 7, 1, 1, 1, 4, 11, 1, 6, 3, 1, 1, 11, 9, 2, 8, 2, 11, 4, 7, 10,
 ];
 
-/// Demo player movement: 0 stay, 1 right, 2 left. Advances each time the demo player fires.
-const DEMO_CMDS: [u8; 12] = [1, 1, 0, 0, 1, 0, 2, 1, 0, 2, 1, 0];
+/// Demo player movement: 0 stay, 1 right, 2 left ($1F74). The ROM's pointer wraps after 10
+/// entries, so the last two are never used.
+const DEMO_CMDS: [u8; 10] = [1, 1, 0, 0, 1, 0, 2, 1, 0, 2];
 
 pub fn alien_points(i: usize) -> u32 {
     match i / COLS {
@@ -95,17 +133,17 @@ pub fn alien_points(i: usize) -> u32 {
     }
 }
 
-/// The sprite for alien `i` and how far into its 16-pixel cell it is drawn.
-fn alien_sprite(i: usize, anim: bool) -> (&'static Sprite, i32) {
+/// The sprite for alien `i`; all are 16-pixel cells.
+fn alien_sprite(i: usize, anim: bool) -> &'static Sprite {
     let f = anim as usize;
     match i / COLS {
-        0 | 1 => (&OCTOPUS[f], 2),
-        2 | 3 => (&CRAB[f], 2),
-        _ => (&SQUID[f], 4),
+        0 | 1 => &OCTOPUS[f],
+        2 | 3 => &CRAB[f],
+        _ => &SQUID[f],
     }
 }
 
-/// Frames between march notes for the number of aliens left.
+/// Frames between march notes for the number of aliens left ($1A11/$1A21).
 pub fn march_delay(aliens: usize) -> u32 {
     const TABLE: [(usize, u32); 16] = [
         (50, 52),
@@ -131,13 +169,14 @@ pub fn march_delay(aliens: usize) -> u32 {
         .map_or(5, |&(_, d)| d)
 }
 
-/// Alien shot steps another shot must have travelled before a new one may be fired.
+/// Alien shot steps that block another alien shot from firing, by the player's score.
+/// The ROM compares the score's hundreds (BCD) with 02/10/20/30 ($1CB8, $1AA1).
 pub fn reload_rate(score: u32) -> u32 {
-    match score {
-        0..200 => 48,
-        200..1000 => 16,
-        1000..2000 => 11,
-        2000..3000 => 8,
+    match score / 100 {
+        0..=2 => 48,
+        3..=10 => 16,
+        11..=20 => 11,
+        21..=30 => 8,
         _ => 7,
     }
 }
@@ -164,10 +203,12 @@ struct Rack {
     anim: [bool; ALIENS],
     ref_x: i32,
     ref_y: i32,
-    dir: i32,
+    /// Horizontal step applied each time the cursor wraps: +2, -2, or +3 for a lone alien.
+    dx: i32,
+    /// The rack bumped an edge; drop 8 at the next wrap.
+    drop_pending: bool,
     frame: bool,
     cursor: usize,
-    edge: bool,
     count: usize,
     /// Every alien has been drawn at least once.
     ready: bool,
@@ -182,10 +223,10 @@ impl Rack {
             anim: [false; ALIENS],
             ref_x: RACK_START_X,
             ref_y,
-            dir: 1,
+            dx: 2,
+            drop_pending: false,
             frame: false,
             cursor: 0,
-            edge: false,
             count: ALIENS,
             ready: false,
         }
@@ -195,34 +236,30 @@ impl Rack {
         ((i % COLS) as i32 * 16, -((i / COLS) as i32) * 16)
     }
 
-    /// Restart drawing the formation from the first alien, without moving it.
+    /// Restart drawing the formation from the first alien, without moving it. A pending
+    /// drop is forgotten, as the ROM's mirror copy clears it.
     fn redraw(&mut self) {
         self.drawn = [false; ALIENS];
         self.cursor = 0;
         self.ready = false;
+        self.drop_pending = false;
     }
 
-    /// Moves the next live alien. Returns true if it has reached the player's row.
+    /// Moves the next live alien. Returns true if it has reached the player's area.
     fn step(&mut self, shields: &mut Shields) -> bool {
         if self.count == 0 {
             return false;
         }
         loop {
             if self.cursor >= ALIENS {
+                // MoveRefAlien: drop (if bumped) and step sideways in one move.
                 self.cursor = 0;
                 self.ready = true;
-                if self.edge {
+                if self.drop_pending {
                     self.ref_y += 8;
-                    self.dir = -self.dir;
-                    self.edge = false;
-                } else {
-                    let dx = if self.dir > 0 && self.count == 1 {
-                        3
-                    } else {
-                        2
-                    };
-                    self.ref_x += dx * self.dir;
+                    self.drop_pending = false;
                 }
+                self.ref_x += self.dx;
                 self.frame = !self.frame;
             }
             let i = self.cursor;
@@ -235,12 +272,21 @@ impl Rack {
             self.pos[i] = (x, y);
             self.anim[i] = self.frame;
             self.drawn[i] = true;
-            if (self.dir > 0 && x >= RACK_RIGHT_EDGE) || (self.dir < 0 && x <= RACK_LEFT_EDGE) {
-                self.edge = true;
-            }
-            // Aliens overwrite their whole cell, wiping out any shield underneath.
-            shields.clear_rect(x, y, 16, 8);
-            return y + 8 > PLAYER_Y;
+            // The ROM writes a 16x16 block: the alien plus the 8 rows above it.
+            shields.clear_rect(x, y - 8, 16, 16);
+            return y > INVADED_Y;
+        }
+    }
+
+    /// RackBump: reverse at once if a lit pixel touches the edge being moved towards.
+    fn bump(&mut self, right_edge_lit: bool, left_edge_lit: bool) {
+        if self.dx > 0 && right_edge_lit {
+            self.dx = -2;
+            self.drop_pending = true;
+        } else if self.dx < 0 && left_edge_lit {
+            // A lone alien moves right at 3 ($18F8).
+            self.dx = if self.count == 1 { 3 } else { 2 };
+            self.drop_pending = true;
         }
     }
 
@@ -313,7 +359,6 @@ struct PlayerData {
     wave: u32,
     rack: Rack,
     shields: Shields,
-    shots_fired: u32,
 }
 
 impl PlayerData {
@@ -325,14 +370,29 @@ impl PlayerData {
             wave: 0,
             rack: Rack::new(FIRST_WAVE_Y),
             shields: Shields::new(),
-            shots_fired: 0,
         }
     }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum PlayerState {
+    /// Not on screen yet; the player object starts when the timer runs out.
+    Waiting(u32),
+    Alive,
+    /// Blowing up; frames since the hit.
+    Dying {
+        t: u32,
+        invaded: bool,
+    },
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum PShot {
     Ready,
+    /// Just fired: drawn at its start position, moves from the next frame.
+    Fired {
+        x: i32,
+    },
     Flying {
         x: i32,
         y: i32,
@@ -350,7 +410,11 @@ enum PShot {
 enum AShotState {
     Idle,
     Active,
-    Exploding { x: i32, y: i32, t: u32 },
+    /// Hit something. `blow` counts down per shot step: at 4 the shot still shows, at 3-1
+    /// the explosion shows, at 0 it is erased (taking shield and ground pixels with it).
+    Blowing {
+        blow: u32,
+    },
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -358,65 +422,95 @@ struct AShot {
     state: AShotState,
     x: i32,
     y: i32,
+    /// Steps taken; 0 only once the shot has been fully reset.
     steps: u32,
     anim: usize,
 }
 
+const IDLE_SHOT: AShot = AShot {
+    state: AShotState::Idle,
+    x: 0,
+    y: 0,
+    steps: 0,
+    anim: 0,
+};
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Saucer {
+enum SaucerState {
     None,
-    Flying { x: i32, dir: i32 },
-    Exploding { x: i32, t: u32, points: u32 },
-    Score { x: i32, t: u32, points: u32 },
+    Flying {
+        x: i32,
+        dir: i32,
+    },
+    /// Hit; `ticks` counts down once per saucer tick from SAUCER_HIT_TICKS.
+    Hit {
+        x: i32,
+        ticks: u32,
+    },
 }
 
-/// Per-turn state, reset whenever a player's turn starts.
+/// Per-turn state. The ROM restores all of this from its "RAM mirror" at the start of each
+/// rack and at each change of player.
 #[derive(Clone)]
 struct Field {
     player_x: i32,
-    player_alive: bool,
+    player: PlayerState,
+    /// False while the player is blowing up and until it reappears: the rack and the
+    /// march freeze.
+    player_ok: bool,
+    fire_bounce: bool,
     pshot: PShot,
     ashots: [AShot; 3],
-    saucer: Saucer,
-    saucer_timer: u32,
-    alien_explosion: Option<(i32, i32, u32)>,
+    alien_fire: bool,
+    alien_fire_delay: u32,
+    /// Set when a plunger shot ends with one alien left.
+    skip_plunger: bool,
+    /// The rolling shot skips its first chance to fire after each reset.
+    rolling_skip: bool,
     plunger_idx: usize,
     squiggly_idx: usize,
+    saucer: SaucerState,
+    saucer_timer: u32,
+    saucer_due: bool,
+    /// Start column and direction of the next saucer.
+    saucer_next: (i32, i32),
+    /// Player shots removed; picks the saucer's direction.
+    shot_count: u32,
+    saucer_score_idx: usize,
+    alien_explosion: Option<(i32, i32, u32)>,
     march_timer: u32,
     march_note: u8,
-    demo_cmd: usize,
 }
 
 impl Field {
-    fn new() -> Self {
+    fn new(player_delay: u32) -> Self {
         Field {
             player_x: PLAYER_MIN_X,
-            player_alive: true,
+            player: if player_delay > 0 {
+                PlayerState::Waiting(player_delay)
+            } else {
+                PlayerState::Alive
+            },
+            player_ok: true,
+            fire_bounce: false,
             pshot: PShot::Ready,
-            ashots: [AShot {
-                state: AShotState::Idle,
-                x: 0,
-                y: 0,
-                steps: 0,
-                anim: 0,
-            }; 3],
-            saucer: Saucer::None,
-            saucer_timer: SAUCER_TIME,
-            alien_explosion: None,
+            ashots: [IDLE_SHOT; 3],
+            alien_fire: false,
+            alien_fire_delay: ALIEN_FIRE_DELAY,
+            skip_plunger: false,
+            rolling_skip: true,
             plunger_idx: 0,
             squiggly_idx: 0,
-            march_timer: 0,
-            march_note: 0,
-            demo_cmd: 0,
+            saucer: SaucerState::None,
+            saucer_timer: SAUCER_TIME,
+            saucer_due: false,
+            saucer_next: (SAUCER_LEFT_START, 2),
+            shot_count: 0,
+            saucer_score_idx: 0,
+            alien_explosion: None,
+            march_timer: FIRST_MARCH_DELAY,
+            march_note: 1,
         }
-    }
-
-    fn clear_shots(&mut self) {
-        for s in &mut self.ashots {
-            s.state = AShotState::Idle;
-        }
-        self.pshot = PShot::Ready;
-        self.alien_explosion = None;
     }
 }
 
@@ -432,20 +526,22 @@ enum Mode {
     },
     /// Credits available: "PUSH" a start button.
     WaitStart,
-    /// "PLAY PLAYER<n>" before a turn.
-    Intro {
+    /// "PLAY PLAYER<n>" before a turn; the player then waits `player_delay` frames.
+    Prompt {
         t: u32,
+        player_delay: u32,
     },
     Playing,
-    Dying {
-        t: u32,
-        invaded: bool,
-    },
-    WaveClear {
+    /// Pause with the field still shown, then the other player's turn.
+    SwitchWait {
         t: u32,
     },
-    /// One player of two is out; the other carries on.
-    PlayerOver {
+    /// Pause after the last alien, then a new rack.
+    RackClear {
+        t: u32,
+    },
+    /// Two-player game: "GAME OVER  PLAYER<n>" for the player who is out.
+    PlayerOut {
         t: u32,
     },
     GameOver {
@@ -470,47 +566,49 @@ enum ScriptItem {
 
 use ScriptItem::{Pause, Sprite as Spr, Text};
 
+/// Splash screen ($0AEA-$0B5A).
 static SPLASH: &[ScriptItem] = &[
+    Pause(SHORT_DELAY),
     Text {
         x: 96,
-        y: 56,
+        y: 64,
         s: "PLAY",
         typed: true,
     },
     Text {
         x: 56,
-        y: 80,
+        y: 88,
         s: "SPACE  INVADERS",
         typed: true,
     },
-    Pause(30),
+    Pause(SHORT_DELAY),
     Text {
         x: 32,
-        y: 112,
+        y: 120,
         s: "*SCORE ADVANCE TABLE*",
         typed: false,
     },
+    // The saucer's cell is 24 wide with the ship in its middle 16 columns.
     Spr {
         s: &SAUCER,
-        x: 64,
+        x: 60,
         y: 136,
     },
     Spr {
         s: &SQUID[0],
-        x: 68,
+        x: 64,
         y: 152,
     },
     Spr {
-        s: &CRAB[0],
-        x: 66,
+        s: &CRAB[1],
+        x: 64,
         y: 168,
     },
     Spr {
         s: &OCTOPUS[0],
-        x: 66,
+        x: 64,
         y: 184,
     },
-    Pause(30),
     Text {
         x: 80,
         y: 136,
@@ -535,37 +633,40 @@ static SPLASH: &[ScriptItem] = &[
         s: "=10 POINTS",
         typed: true,
     },
-    Pause(120),
+    Pause(LONG_DELAY),
 ];
 
+/// Insert-coin screen ($0B89-$0BE5).
 static INSERT_COIN: &[ScriptItem] = &[
+    Pause(SHORT_DELAY),
     Text {
         x: 64,
-        y: 88,
+        y: 112,
         s: "INSERT  COIN",
         typed: false,
-    },
-    Pause(30),
-    Text {
-        x: 48,
-        y: 120,
-        s: "<1 OR 2 PLAYERS>",
-        typed: true,
     },
     Text {
         x: 48,
         y: 144,
-        s: "*1 PLAYER  1 COIN",
+        s: "<1 OR 2 PLAYERS>  ",
         typed: true,
     },
     Text {
         x: 48,
         y: 168,
+        s: "*1 PLAYER  1 COIN ",
+        typed: true,
+    },
+    Text {
+        x: 48,
+        y: 192,
         s: "*2 PLAYERS 2 COINS",
         typed: true,
     },
-    Pause(150),
+    Pause(LONG_DELAY),
 ];
+
+const GAME_OVER_PLAYER: &str = "GAME OVER  PLAYER< >";
 
 fn item_frames(item: &ScriptItem) -> u32 {
     match item {
@@ -579,6 +680,11 @@ fn script_frames(script: &[ScriptItem]) -> u32 {
     script.iter().map(item_frames).sum()
 }
 
+/// Characters of a typed message shown after `t` frames.
+fn typed(text: &str, t: u32) -> &str {
+    &text[..((t / TYPE_FRAMES) as usize + 1).min(text.len())]
+}
+
 fn render_script(s: &mut Screen, script: &[ScriptItem], t: u32) {
     let mut start = 0;
     for item in script {
@@ -590,14 +696,14 @@ fn render_script(s: &mut Screen, script: &[ScriptItem], t: u32) {
                 x,
                 y,
                 s: text,
-                typed,
+                typed: is_typed,
             } => {
-                let n = if *typed {
-                    (((t - start) / TYPE_FRAMES) as usize + 1).min(text.len())
+                let shown = if *is_typed {
+                    typed(text, t - start)
                 } else {
-                    text.len()
+                    text
                 };
-                s.text(*x, *y, &text[..n]);
+                s.text(*x, *y, shown);
             }
             Spr { s: sp, x, y } => s.sprite(sp, *x, *y),
             Pause(_) => {}
@@ -613,7 +719,7 @@ fn shot_hits_sprite(x: i32, y: i32, s: &Sprite, sx: i32, sy: i32) -> bool {
 pub struct Game {
     mode: Mode,
     demo: bool,
-    demo_t: u32,
+    demo_cmd: usize,
     /// Players 1 and 2, plus the demo player at index 2.
     players: [PlayerData; 3],
     cur: usize,
@@ -626,6 +732,8 @@ pub struct Game {
     prev: Input,
     sounds: Vec<Sfx>,
     frame: u64,
+    /// The playfield as last drawn, for RackBump's pixel scan.
+    scan: Screen,
 }
 
 impl Game {
@@ -633,11 +741,11 @@ impl Game {
         Game {
             mode: Mode::Splash { t: 0 },
             demo: false,
-            demo_t: 0,
+            demo_cmd: 0,
             players: [PlayerData::new(), PlayerData::new(), PlayerData::new()],
             cur: 0,
             num_players: 1,
-            field: Field::new(),
+            field: Field::new(PLAYER_DELAY),
             ground: [true; W as usize],
             credits: 0,
             hi_score: hi_score.min(9999),
@@ -645,6 +753,7 @@ impl Game {
             prev: Input::default(),
             sounds: Vec::new(),
             frame: 0,
+            scan: Screen::new(),
         }
     }
 
@@ -672,7 +781,6 @@ impl Game {
         let coin = inp.coin && !prev.coin;
         let start1 = inp.start1 && !prev.start1;
         let start2 = inp.start2 && !prev.start2;
-        let fire = inp.fire && !prev.fire;
 
         if coin {
             self.credits = (self.credits + 1).min(99);
@@ -692,12 +800,11 @@ impl Game {
         self.frame += 1;
         match self.mode {
             Mode::Splash { t } => {
-                self.mode = if t >= script_frames(SPLASH) {
+                if t >= script_frames(SPLASH) {
                     self.start_demo();
-                    Mode::Playing
                 } else {
-                    Mode::Splash { t: t + 1 }
-                };
+                    self.mode = Mode::Splash { t: t + 1 };
+                }
             }
             Mode::InsertCoin { t } => {
                 self.mode = if t >= script_frames(INSERT_COIN) {
@@ -707,46 +814,55 @@ impl Game {
                 };
             }
             Mode::WaitStart => {}
-            Mode::Intro { t } => {
-                if t >= INTRO_FRAMES {
-                    self.field = Field::new();
-                    self.field.march_timer = march_delay(self.players[self.cur].rack.count);
+            Mode::Prompt { t, player_delay } => {
+                if t >= PROMPT_FRAMES {
+                    self.field = Field::new(player_delay);
                     self.players[self.cur].rack.redraw();
                     self.mode = Mode::Playing;
                 } else {
-                    self.mode = Mode::Intro { t: t + 1 };
+                    self.mode = Mode::Prompt {
+                        t: t + 1,
+                        player_delay,
+                    };
                 }
             }
-            Mode::Playing => self.play_frame(inp, fire),
-            Mode::Dying { t, invaded } => {
-                if t >= DEATH_FRAMES {
-                    self.after_death(invaded);
+            Mode::Playing => self.play_frame(inp),
+            Mode::SwitchWait { t } => {
+                if t >= LONG_DELAY {
+                    self.cur = 1 - self.cur;
+                    // After a switch the player can move at once ($0319).
+                    self.mode = Mode::Prompt {
+                        t: 0,
+                        player_delay: 0,
+                    };
                 } else {
-                    self.mode = Mode::Dying { t: t + 1, invaded };
+                    self.mode = Mode::SwitchWait { t: t + 1 };
                 }
             }
-            Mode::WaveClear { t } => {
-                if t >= WAVE_CLEAR_FRAMES {
+            Mode::RackClear { t } => {
+                if t >= RACK_CLEAR_FRAMES {
                     self.next_wave();
                 } else {
-                    self.mode = Mode::WaveClear { t: t + 1 };
+                    self.mode = Mode::RackClear { t: t + 1 };
                 }
             }
-            Mode::PlayerOver { t } => {
-                if t >= PLAYER_OVER_FRAMES {
-                    self.cur = 1 - self.cur;
-                    self.mode = Mode::Intro { t: 0 };
+            Mode::PlayerOut { t } => {
+                let len = GAME_OVER_PLAYER.len() as u32 * TYPE_FRAMES + SHORT_DELAY;
+                if t < len {
+                    self.mode = Mode::PlayerOut { t: t + 1 };
+                } else if self.players[1 - self.cur].lives > 0 {
+                    self.mode = Mode::SwitchWait { t: 0 };
                 } else {
-                    self.mode = Mode::PlayerOver { t: t + 1 };
+                    self.mode = Mode::GameOver { t: 0 };
                 }
             }
             Mode::GameOver { t } => {
-                self.mode = if t < GAME_OVER_FRAMES {
+                self.mode = if t < 10 * TYPE_FRAMES + LONG_DELAY {
                     Mode::GameOver { t: t + 1 }
                 } else if self.credits > 0 {
                     Mode::WaitStart
                 } else {
-                    Mode::Splash { t: 0 }
+                    Mode::InsertCoin { t: 0 }
                 };
             }
         }
@@ -765,8 +881,11 @@ impl Game {
         self.cur = 0;
         self.demo = false;
         self.ground = [true; W as usize];
-        self.field = Field::new();
-        self.mode = Mode::Intro { t: 0 };
+        self.field = Field::new(PLAYER_DELAY);
+        self.mode = Mode::Prompt {
+            t: 0,
+            player_delay: PLAYER_DELAY,
+        };
     }
 
     fn start_demo(&mut self) {
@@ -774,9 +893,9 @@ impl Game {
         self.cur = 2;
         self.num_players = 1;
         self.demo = true;
-        self.demo_t = 0;
         self.ground = [true; W as usize];
-        self.field = Field::new();
+        self.field = Field::new(PLAYER_DELAY);
+        self.mode = Mode::Playing;
     }
 
     fn end_demo(&mut self) {
@@ -785,91 +904,139 @@ impl Game {
         self.mode = Mode::InsertCoin { t: 0 };
     }
 
-    fn play_frame(&mut self, inp: Input, fire_pressed: bool) {
-        if self.demo {
-            self.demo_t += 1;
-            if self.demo_t > DEMO_MAX_FRAMES {
-                self.end_demo();
-                return;
-            }
-        }
+    fn play_frame(&mut self, inp: Input) {
         let cur = self.cur;
-        let (left, right, fire) = if self.demo {
-            let cmd = DEMO_CMDS[self.field.demo_cmd % DEMO_CMDS.len()];
-            (cmd == 2, cmd == 1, self.field.pshot == PShot::Ready)
-        } else {
-            (inp.left, inp.right, fire_pressed)
-        };
 
-        let f = &mut self.field;
-        if left && !right {
-            f.player_x = (f.player_x - 1).max(PLAYER_MIN_X);
-        } else if right && !left {
-            f.player_x = (f.player_x + 1).min(PLAYER_MAX_X);
-        }
-        if fire && f.pshot == PShot::Ready {
-            f.pshot = PShot::Flying {
-                x: f.player_x + 7,
-                y: PLAYER_Y - 4,
-            };
-            f.demo_cmd += 1;
-            self.players[cur].shots_fired += 1;
-            self.sfx(Sfx::Shot);
-        }
-
-        self.update_player_shot();
-
-        let f = &mut self.field;
-        if let Some((x, y, t)) = f.alien_explosion {
-            if t <= 1 {
-                f.alien_explosion = None;
-                if f.pshot == PShot::Wait {
-                    f.pshot = PShot::Ready;
-                }
-            } else {
-                f.alien_explosion = Some((x, y, t - 1));
-            }
-        }
-
-        // The formation pauses while an alien is exploding.
-        if self.field.alien_explosion.is_none() {
-            let p = &mut self.players[cur];
-            if p.rack.step(&mut p.shields) {
-                self.kill_player(true);
-                return;
-            }
-        }
-
-        // Each alien shot type gets every third frame.
-        let kind = (self.frame % 3) as usize;
-        if self.update_alien_shot(kind) {
-            self.kill_player(false);
-            return;
-        }
-
-        self.update_saucer();
-
-        let p = &self.players[cur];
-        let f = &mut self.field;
-        if p.rack.ready && p.rack.count > 0 {
+        // Fleet sound: counts down while the player is OK and plays every N frames.
+        let count = self.players[cur].rack.count;
+        if self.field.player_ok && count > 0 {
+            let f = &mut self.field;
+            f.march_timer = f.march_timer.saturating_sub(1);
             if f.march_timer == 0 {
                 let note = f.march_note;
                 f.march_note = (note + 1) % 4;
-                f.march_timer = march_delay(p.rack.count);
+                f.march_timer = march_delay(count);
                 self.sfx(Sfx::March(note));
-            } else {
-                f.march_timer -= 1;
             }
         }
 
-        if self.players[cur].rack.count == 0 && self.field.alien_explosion.is_none() {
-            self.stop_saucer();
-            self.field.clear_shots();
-            self.mode = Mode::WaveClear { t: 0 };
+        if let Some((x, y, t)) = self.field.alien_explosion {
+            self.field.alien_explosion = (t > 0).then(|| (x, y, t - 1));
+            if t == 0 && self.field.pshot == PShot::Wait {
+                self.field.pshot = PShot::Ready;
+                self.shot_removed();
+            }
+        }
+
+        if self.player_object(inp) {
+            return; // the turn ended
+        }
+        self.update_player_shot();
+
+        // Each alien shot type has every third frame; the squiggly's slot is shared with
+        // the saucer.
+        let slot = (self.frame % 3) as usize;
+        if slot == 2 && self.saucer_tick() {
+            // the saucer used the slot
+        } else if self.update_alien_shot(slot) {
+            self.kill_player(false);
+        }
+
+        // TimeToSaucer (not in the demo).
+        if !self.demo && self.players[cur].rack.ref_y > SAUCER_GATE_Y {
+            let f = &mut self.field;
+            f.saucer_timer -= 1;
+            if f.saucer_timer == 0 {
+                f.saucer_timer = SAUCER_TIME;
+                f.saucer_due = true;
+            }
+        }
+
+        // CursorNextAlien: frozen while an alien explodes or the player isn't OK.
+        if self.field.alien_explosion.is_none() && self.field.player_ok {
+            let p = &mut self.players[cur];
+            if p.rack.step(&mut p.shields)
+                && !matches!(self.field.player, PlayerState::Dying { .. })
+            {
+                self.kill_player(true);
+            }
+        }
+
+        // RackBump scans the drawn screen's edge columns.
+        let mut scan = std::mem::take(&mut self.scan);
+        scan.clear();
+        self.render_field(&mut scan);
+        let lit = |x: i32| RACK_SCAN_ROWS.clone().any(|y| scan.get(x, y));
+        let (right, left) = (lit(RACK_RIGHT_SCAN_X), lit(RACK_LEFT_SCAN_X));
+        self.scan = scan;
+        self.players[cur].rack.bump(right, left);
+
+        if self.players[cur].rack.count == 0
+            && self.field.alien_explosion.is_none()
+            && self.field.player == PlayerState::Alive
+        {
+            self.mode = Mode::RackClear { t: 0 };
         }
     }
 
+    /// Runs the player object. Returns true if the turn ended.
+    fn player_object(&mut self, inp: Input) -> bool {
+        let f = &mut self.field;
+        match f.player {
+            PlayerState::Waiting(t) => {
+                if t > 1 {
+                    f.player = PlayerState::Waiting(t - 1);
+                } else {
+                    f.player = PlayerState::Alive;
+                    f.player_ok = true;
+                }
+            }
+            PlayerState::Alive => {
+                let (left, right, fire) = if self.demo {
+                    let cmd = DEMO_CMDS[self.demo_cmd];
+                    (cmd == 2, cmd == 1, true)
+                } else {
+                    (inp.left, inp.right, inp.fire)
+                };
+                // Right wins if both are held ($0366).
+                if right {
+                    f.player_x = (f.player_x + 1).min(PLAYER_MAX_X);
+                } else if left {
+                    f.player_x = (f.player_x - 1).max(PLAYER_MIN_X);
+                }
+                // fireBounce: after a shot, fire must be released while no shot is active.
+                if f.pshot == PShot::Ready {
+                    if !fire {
+                        f.fire_bounce = false;
+                    } else if !f.fire_bounce || self.demo {
+                        f.fire_bounce = true;
+                        f.pshot = PShot::Fired { x: f.player_x + 8 };
+                        if self.demo {
+                            self.demo_cmd = (self.demo_cmd + 1) % DEMO_CMDS.len();
+                        }
+                        self.sfx(Sfx::Shot);
+                    }
+                }
+                let f = &mut self.field;
+                if !f.alien_fire {
+                    f.alien_fire_delay = f.alien_fire_delay.saturating_sub(1);
+                    f.alien_fire = f.alien_fire_delay == 0;
+                }
+            }
+            PlayerState::Dying { t, invaded } => {
+                if t + 1 >= DEATH_FRAMES {
+                    return self.after_death(invaded);
+                }
+                f.player = PlayerState::Dying { t: t + 1, invaded };
+            }
+        }
+        false
+    }
+
     fn add_score(&mut self, points: u32) {
+        if self.demo {
+            return; // the demo player scores nothing ($0A63)
+        }
         let p = &mut self.players[self.cur];
         p.score = (p.score + points) % 10000;
         if !p.extra_used && p.score >= 1500 {
@@ -879,16 +1046,39 @@ impl Game {
         }
     }
 
+    /// EndOfBlowup: the player's shot has gone. Counts it for the saucer's score table and
+    /// picks the next saucer's direction.
+    fn shot_removed(&mut self) {
+        let f = &mut self.field;
+        f.shot_count = f.shot_count.wrapping_add(1);
+        f.saucer_score_idx = (f.saucer_score_idx + 1) % SAUCER_SCORES.len();
+        if f.saucer == SaucerState::None {
+            f.saucer_next = if f.shot_count % 2 == 1 {
+                (SAUCER_LEFT_START, 2)
+            } else {
+                (SAUCER_RIGHT_START, -2)
+            };
+        }
+    }
+
     fn update_player_shot(&mut self) {
         let cur = self.cur;
         match self.field.pshot {
+            PShot::Fired { x } => {
+                self.field.pshot = PShot::Flying {
+                    x,
+                    y: PSHOT_START_Y + 4,
+                };
+                // Drawn at the start position this frame; the move below takes it there.
+                self.update_player_shot();
+            }
             PShot::Flying { x, y } => {
                 let ny = y - 4;
-                if ny <= SHOT_TOP {
+                if ny <= PSHOT_TOP_Y {
                     self.field.pshot = PShot::Exploding {
                         x: x - 3,
-                        y: SHOT_TOP,
-                        t: 16,
+                        y: ny - 2,
+                        t: PSHOT_EXPLOSION_FRAMES,
                     };
                     return;
                 }
@@ -898,73 +1088,69 @@ impl Game {
                         && ny < s.y + 8
                         && ny + 4 > s.y
                     {
-                        s.state = AShotState::Exploding {
-                            x: s.x - 1,
-                            y: s.y,
-                            t: 8,
-                        };
+                        s.state = AShotState::Blowing { blow: ASHOT_BLOW };
                         self.field.pshot = PShot::Exploding {
                             x: x - 3,
-                            y: ny,
-                            t: 16,
+                            y: ny - 2,
+                            t: PSHOT_EXPLOSION_FRAMES,
                         };
                         return;
                     }
                 }
-                if let Saucer::Flying { x: sx, .. } = self.field.saucer
+                if let SaucerState::Flying { x: sx, .. } = self.field.saucer
                     && shot_hits_sprite(x, ny, &SAUCER, sx, SAUCER_Y)
                 {
-                    let shots = self.players[cur].shots_fired;
-                    let points = SAUCER_SCORES[(shots % 15) as usize];
-                    self.field.saucer = Saucer::Exploding {
+                    self.field.saucer = SaucerState::Hit {
                         x: sx,
-                        t: 24,
-                        points,
+                        ticks: SAUCER_HIT_TICKS,
                     };
                     self.field.pshot = PShot::Ready;
+                    self.shot_removed();
                     self.sfx(Sfx::UfoOff);
-                    self.sfx(Sfx::UfoHit);
-                    self.add_score(points);
                     return;
                 }
                 let rack = &self.players[cur].rack;
                 let hit = (0..ALIENS).find(|&i| {
-                    if !rack.alive[i] || !rack.drawn[i] {
-                        return false;
-                    }
-                    let (sp, off) = alien_sprite(i, rack.anim[i]);
-                    let (ax, ay) = rack.pos[i];
-                    shot_hits_sprite(x, ny, sp, ax + off, ay)
+                    rack.alive[i]
+                        && rack.drawn[i]
+                        && shot_hits_sprite(
+                            x,
+                            ny,
+                            alien_sprite(i, rack.anim[i]),
+                            rack.pos[i].0,
+                            rack.pos[i].1,
+                        )
                 });
                 if let Some(i) = hit {
                     let rack = &mut self.players[cur].rack;
                     rack.alive[i] = false;
                     rack.count -= 1;
                     let (ax, ay) = rack.pos[i];
-                    self.field.alien_explosion = Some((ax, ay, 16));
+                    self.field.alien_explosion = Some((ax, ay, ALIEN_EXPLOSION_FRAMES));
                     self.field.pshot = PShot::Wait;
                     self.sfx(Sfx::InvaderDie);
                     self.add_score(alien_points(i));
                     return;
                 }
-                let shields = &mut self.players[cur].shields;
-                if (0..4).any(|r| shields.get(x, ny + r)) {
-                    shields.erode(&PSHOT_EXPLODE, x - 3, ny - 2);
+                if (0..4).any(|r| self.players[cur].shields.get(x, ny + r)) {
                     self.field.pshot = PShot::Exploding {
                         x: x - 3,
                         y: ny - 2,
-                        t: 16,
+                        t: PSHOT_EXPLOSION_FRAMES,
                     };
                     return;
                 }
                 self.field.pshot = PShot::Flying { x, y: ny };
             }
             PShot::Exploding { x, y, t } => {
-                self.field.pshot = if t <= 1 {
-                    PShot::Ready
+                if t <= 1 {
+                    // The erase takes shield pixels with it.
+                    self.players[cur].shields.erode(&PSHOT_EXPLODE, x, y);
+                    self.field.pshot = PShot::Ready;
+                    self.shot_removed();
                 } else {
-                    PShot::Exploding { x, y, t: t - 1 }
-                };
+                    self.field.pshot = PShot::Exploding { x, y, t: t - 1 };
+                }
             }
             PShot::Ready | PShot::Wait => {}
         }
@@ -975,7 +1161,8 @@ impl Game {
         let cur = self.cur;
         let p = &mut self.players[cur];
         let f = &mut self.field;
-        let speed = if p.rack.count <= 8 { 5 } else { 4 };
+        // alienShotDelta: 4, or 5 with fewer than 9 aliens ($08DB).
+        let speed = if p.rack.count < 9 { 5 } else { 4 };
         let s = &mut f.ashots[k];
         match s.state {
             AShotState::Active => {
@@ -983,60 +1170,68 @@ impl Game {
                 s.anim = (s.anim + 1) % 4;
                 s.steps += 1;
                 let sp = &ALIEN_SHOTS[k][s.anim];
-                if f.player_alive && overlap(sp, s.x, s.y, &PLAYER, f.player_x, PLAYER_Y) {
-                    s.state = AShotState::Idle;
+                if s.y > ASHOT_GROUND_Y {
+                    s.state = AShotState::Blowing { blow: ASHOT_BLOW };
+                } else if ASHOT_PLAYER_ROWS.contains(&s.y)
+                    && f.player == PlayerState::Alive
+                    && overlap(sp, s.x, s.y, &PLAYER, f.player_x, PLAYER_Y)
+                {
+                    s.state = AShotState::Blowing { blow: ASHOT_BLOW };
                     return true;
+                } else if p.shields.hits(sp, s.x, s.y) {
+                    s.state = AShotState::Blowing { blow: ASHOT_BLOW };
                 }
-                if p.shields.hits(sp, s.x, s.y) {
-                    p.shields.erode(&ASHOT_EXPLODE, s.x - 1, s.y);
-                    s.state = AShotState::Exploding {
-                        x: s.x - 1,
-                        y: s.y,
-                        t: 8,
-                    };
-                } else if s.y + 8 > GROUND_Y {
-                    let (ex, ey) = (s.x - 1, GROUND_Y - 7);
-                    for c in 0..ASHOT_EXPLODE.width() {
-                        if ASHOT_EXPLODE.px(c, 7) && (0..W).contains(&(ex + c)) {
-                            self.ground[(ex + c) as usize] = false;
+            }
+            AShotState::Blowing { blow } => {
+                if blow > 1 {
+                    s.state = AShotState::Blowing { blow: blow - 1 };
+                } else {
+                    // Erasing the shot and its explosion cuts them out of shields and ground.
+                    let (ex, ey) = (s.x - 2, s.y + 2);
+                    for (sp, x, y) in [
+                        (&ASHOT_EXPLODE, ex, ey),
+                        (&ALIEN_SHOTS[k][s.anim], s.x, s.y),
+                    ] {
+                        p.shields.erode(sp, x, y);
+                        for (px, py) in sp.pixels() {
+                            if y + py == GROUND_Y && (0..W).contains(&(x + px)) {
+                                self.ground[(x + px) as usize] = false;
+                            }
                         }
                     }
-                    s.state = AShotState::Exploding { x: ex, y: ey, t: 8 };
+                    if k == 1 && p.rack.count == 1 {
+                        f.skip_plunger = true;
+                    }
+                    if k == 0 {
+                        f.rolling_skip = true;
+                    }
+                    *s = IDLE_SHOT;
                 }
-            }
-            AShotState::Exploding { x, y, t } => {
-                s.state = if t <= 1 {
-                    AShotState::Idle
-                } else {
-                    AShotState::Exploding { x, y, t: t - 1 }
-                };
             }
             AShotState::Idle => {
-                if !p.rack.ready || !f.player_alive {
+                if !f.alien_fire {
                     return false;
                 }
-                // The squiggly shot shares its slot with the mystery ship.
-                if k == 2 && f.saucer != Saucer::None {
+                if k == 0 && std::mem::take(&mut f.rolling_skip) {
                     return false;
                 }
-                // The plunger shot stops when only one alien is left.
-                if k == 1 && p.rack.count == 1 {
+                if k == 1 && f.skip_plunger {
                     return false;
                 }
+                // Another shot that has started but not travelled `rate` steps blocks firing,
+                // even while it is blowing up ($057C).
                 let rate = reload_rate(p.score);
-                if (0..3).any(|j| {
-                    j != k && f.ashots[j].state == AShotState::Active && f.ashots[j].steps <= rate
-                }) {
+                if (0..3).any(|j| j != k && f.ashots[j].steps != 0 && rate >= f.ashots[j].steps) {
                     return false;
                 }
                 let col = match k {
                     0 => {
-                        // The rolling shot aims at the column above the player.
-                        let c = (f.player_x + 7 - p.rack.ref_x).div_euclid(16);
-                        if !(0..COLS as i32).contains(&c) {
+                        // The rolling shot aims at the column above the player's barrel.
+                        let c = (f.player_x + 8 - p.rack.ref_x).div_euclid(16);
+                        if c < 0 {
                             return false;
                         }
-                        c as usize
+                        (c as usize).min(COLS - 1)
                     }
                     1 => {
                         let c = COL_FIRE[f.plunger_idx] - 1;
@@ -1051,12 +1246,13 @@ impl Game {
                 };
                 if let Some(i) = p.rack.lowest_in_column(col) {
                     let (ax, ay) = p.rack.pos[i];
+                    // Appears below the alien's middle; first drawn after its first step.
                     f.ashots[k] = AShot {
                         state: AShotState::Active,
-                        x: ax + 6,
-                        y: ay + 8,
-                        steps: 0,
-                        anim: 0,
+                        x: ax + 7,
+                        y: ay + 10,
+                        steps: 1,
+                        anim: 3,
                     };
                 }
             }
@@ -1064,82 +1260,71 @@ impl Game {
         false
     }
 
-    fn update_saucer(&mut self) {
-        let p = &self.players[self.cur];
+    /// The saucer's share of the squiggly shot's slot. Returns true if it used the slot.
+    fn saucer_tick(&mut self) -> bool {
+        let count = self.players[self.cur].rack.count;
         let f = &mut self.field;
         match f.saucer {
-            Saucer::None => {
-                if f.saucer_timer > 0 {
-                    f.saucer_timer -= 1;
-                } else if f.ashots[2].state == AShotState::Idle && p.rack.count >= 8 && p.rack.ready
-                {
-                    let dir = if p.shots_fired.is_multiple_of(2) {
-                        1
-                    } else {
-                        -1
-                    };
-                    let x = if dir > 0 { SAUCER_MIN_X } else { SAUCER_MAX_X };
-                    f.saucer = Saucer::Flying { x, dir };
-                    self.sfx(Sfx::UfoOn);
+            SaucerState::None => {
+                if !(f.saucer_due && f.ashots[2].steps == 0 && count >= 8) {
+                    return false;
+                }
+                let (x, dir) = f.saucer_next;
+                f.saucer = SaucerState::Flying { x, dir };
+                self.sfx(Sfx::UfoOn);
+            }
+            SaucerState::Flying { x, dir } => {
+                let nx = x + dir;
+                if (SAUCER_MIN_X..=SAUCER_MAX_X).contains(&nx) {
+                    f.saucer = SaucerState::Flying { x: nx, dir };
+                } else {
+                    self.end_saucer();
+                    self.sfx(Sfx::UfoOff);
                 }
             }
-            Saucer::Flying { x, dir } => {
-                // Moves on the squiggly shot's turn.
-                if self.frame % 3 == 2 {
-                    let nx = x + 2 * dir;
-                    if !(SAUCER_MIN_X..=SAUCER_MAX_X).contains(&nx) {
-                        self.stop_saucer();
-                    } else {
-                        f.saucer = Saucer::Flying { x: nx, dir };
-                    }
-                }
-            }
-            Saucer::Exploding { x, t, points } => {
-                f.saucer = if t <= 1 {
-                    Saucer::Score { x, t: 60, points }
-                } else {
-                    Saucer::Exploding {
-                        x,
-                        t: t - 1,
-                        points,
-                    }
-                };
-            }
-            Saucer::Score { x, t, points } => {
-                if t <= 1 {
-                    f.saucer = Saucer::None;
-                    f.saucer_timer = SAUCER_TIME;
-                } else {
-                    f.saucer = Saucer::Score {
-                        x,
-                        t: t - 1,
-                        points,
-                    };
+            SaucerState::Hit { x, ticks } => {
+                let ticks = ticks - 1;
+                f.saucer = SaucerState::Hit { x, ticks };
+                if ticks == SAUCER_HIT_TICKS - 1 {
+                    self.sfx(Sfx::UfoHit);
+                } else if ticks == SAUCER_SCORE_TICK {
+                    let points = SAUCER_SCORES[f.saucer_score_idx];
+                    self.add_score(points);
+                } else if ticks == 0 {
+                    self.end_saucer();
                 }
             }
         }
+        true
     }
 
-    fn stop_saucer(&mut self) {
-        if matches!(self.field.saucer, Saucer::Flying { .. }) {
-            self.sfx(Sfx::UfoOff);
-        }
-        self.field.saucer = Saucer::None;
-        self.field.saucer_timer = SAUCER_TIME;
+    /// Resets the saucer for its next trip ($0704). The countdown carries on.
+    fn end_saucer(&mut self) {
+        let f = &mut self.field;
+        f.saucer = SaucerState::None;
+        f.saucer_due = false;
+        f.saucer_next = (SAUCER_LEFT_START, 2);
     }
 
     fn kill_player(&mut self, invaded: bool) {
-        self.stop_saucer();
-        self.field.player_alive = false;
-        self.field.clear_shots();
+        let f = &mut self.field;
+        if matches!(f.player, PlayerState::Dying { .. }) {
+            return;
+        }
+        // Shots and the saucer carry on; the rack, march and alien fire stop.
+        f.player = PlayerState::Dying { t: 0, invaded };
+        f.player_ok = false;
+        f.alien_fire = false;
+        f.alien_fire_delay = ALIEN_FIRE_DELAY;
         self.sfx(Sfx::PlayerDie);
-        self.mode = Mode::Dying { t: 0, invaded };
     }
 
-    fn after_death(&mut self, invaded: bool) {
+    /// The blow-up has finished. Returns true if the turn ended.
+    fn after_death(&mut self, invaded: bool) -> bool {
         if self.demo {
+            self.stop_saucer_sound();
             self.end_demo();
-            return;
+            return true;
         }
         let cur = self.cur;
         let p = &mut self.players[cur];
@@ -1149,51 +1334,54 @@ impl Game {
             p.lives.saturating_sub(1)
         };
         let lives = p.lives;
-        let other = 1 - cur;
-        let other_playing = self.num_players == 2 && self.players[other].lives > 0;
+        let other_playing = self.num_players == 2 && self.players[1 - cur].lives > 0;
         if lives == 0 {
-            self.update_hi_score();
-            self.mode = if other_playing {
-                Mode::PlayerOver { t: 0 }
+            self.stop_saucer_sound();
+            if self.players[cur].score > self.hi_score {
+                self.hi_score = self.players[cur].score;
+                self.hi_changed = true;
+            }
+            self.mode = if self.num_players == 2 {
+                Mode::PlayerOut { t: 0 }
             } else {
                 Mode::GameOver { t: 0 }
             };
+            true
         } else if other_playing {
-            self.cur = other;
-            self.mode = Mode::Intro { t: 0 };
+            self.stop_saucer_sound();
+            self.mode = Mode::SwitchWait { t: 0 };
+            true
         } else {
-            self.field.player_x = PLAYER_MIN_X;
-            self.field.player_alive = true;
-            self.mode = Mode::Playing;
+            // Same player again: back at the left after the start delay.
+            let f = &mut self.field;
+            f.player_x = PLAYER_MIN_X;
+            f.player = PlayerState::Waiting(PLAYER_DELAY);
+            false
+        }
+    }
+
+    fn stop_saucer_sound(&mut self) {
+        if matches!(self.field.saucer, SaucerState::Flying { .. }) {
+            self.sfx(Sfx::UfoOff);
         }
     }
 
     fn next_wave(&mut self) {
+        self.stop_saucer_sound();
         let p = &mut self.players[self.cur];
         p.wave += 1;
         p.rack = Rack::new(wave_start_y(p.wave));
         p.shields = Shields::new();
-        p.shots_fired = 0;
-        let player_x = self.field.player_x;
-        self.field = Field::new();
-        self.field.player_x = player_x;
-        self.field.march_timer = march_delay(ALIENS);
+        self.field = Field::new(PLAYER_DELAY);
         self.mode = Mode::Playing;
-    }
-
-    fn update_hi_score(&mut self) {
-        let best = self.players[0].score.max(self.players[1].score);
-        if best > self.hi_score {
-            self.hi_score = best;
-            self.hi_changed = true;
-        }
     }
 
     /// Draws the current frame.
     pub fn render(&self, s: &mut Screen) {
         s.clear();
         s.text(8, 8, "SCORE<1> HI-SCORE SCORE<2>");
-        let blink_off = matches!(self.mode, Mode::Intro { t } if (t / 8) % 2 == 1);
+        // The prompt blinks the score 4 frames on, 4 off ($08AE).
+        let blink_off = matches!(self.mode, Mode::Prompt { t, .. } if (PROMPT_FRAMES - t.min(PROMPT_FRAMES)) & 4 != 0);
         for (pl, x) in [(0, 24), (1, 168)] {
             if !(blink_off && self.cur == pl) {
                 s.text(x, 24, &format!("{:04}", self.players[pl].score));
@@ -1212,19 +1400,38 @@ impl Game {
                 } else {
                     "1 OR 2PLAYERS BUTTON"
                 };
-                s.text(32, 128, msg);
+                s.text(32, 120, msg);
             }
-            Mode::Intro { .. } => s.text(56, 112, &format!("PLAY PLAYER<{}>", self.cur + 1)),
-            Mode::Playing | Mode::Dying { .. } | Mode::WaveClear { .. } => self.render_field(s),
-            Mode::PlayerOver { .. } => {
+            Mode::Prompt { .. } => s.text(56, 112, &format!("PLAY PLAYER<{}>", self.cur + 1)),
+            Mode::Playing | Mode::SwitchWait { .. } | Mode::RackClear { .. } => {
                 self.render_field(s);
-                s.text(36, 48, &format!("GAME OVER PLAYER<{}>", self.cur + 1));
+                self.render_lives(s);
+            }
+            Mode::PlayerOut { t } => {
+                self.render_field(s);
+                self.render_lives(s);
+                let n = typed(GAME_OVER_PLAYER, t).len();
+                s.text(32, 224, &GAME_OVER_PLAYER[..n]);
+                if n > 18 {
+                    s.text(176, 224, &(self.cur + 1).to_string());
+                }
             }
             Mode::GameOver { t } => {
                 self.render_field(s);
-                let n = ((t / TYPE_FRAMES) as usize + 1).min(9);
-                s.text(72, 48, &"GAME OVER"[..n]);
+                self.render_lives(s);
+                s.text(72, 56, typed(&GAME_OVER_PLAYER[..10], t));
             }
+        }
+    }
+
+    fn render_lives(&self, s: &mut Screen) {
+        if self.demo {
+            return;
+        }
+        let lives = self.players[self.cur].lives;
+        s.text(8, 240, &lives.to_string());
+        for i in 0..lives.saturating_sub(1).min(7) {
+            s.sprite(&PLAYER, 24 + 16 * i as i32, 240);
         }
     }
 
@@ -1244,26 +1451,24 @@ impl Game {
         let rack = &p.rack;
         for i in 0..ALIENS {
             if rack.alive[i] && rack.drawn[i] {
-                let (sp, off) = alien_sprite(i, rack.anim[i]);
-                s.sprite(sp, rack.pos[i].0 + off, rack.pos[i].1);
+                s.sprite(alien_sprite(i, rack.anim[i]), rack.pos[i].0, rack.pos[i].1);
             }
         }
         if let Some((x, y, _)) = f.alien_explosion {
-            s.sprite(&ALIEN_EXPLODE, x + 1, y);
+            s.sprite(&ALIEN_EXPLODE, x, y);
         }
 
-        match self.mode {
-            Mode::Dying { t, .. } if t < DEATH_ANIM_FRAMES => {
-                s.sprite(
-                    &PLAYER_EXPLODE[((t / 6) % 2) as usize],
-                    f.player_x,
-                    PLAYER_Y,
-                );
+        match f.player {
+            PlayerState::Alive => s.sprite(&PLAYER, f.player_x, PLAYER_Y),
+            // The normal image for 5 frames, then 11 changes starting with the second image.
+            PlayerState::Dying { t, .. } if t < DEATH_STEP => {
+                s.sprite(&PLAYER, f.player_x, PLAYER_Y)
             }
-            _ if f.player_alive && matches!(self.mode, Mode::Playing | Mode::WaveClear { .. }) => {
-                s.sprite(&PLAYER, f.player_x, PLAYER_Y);
+            PlayerState::Dying { t, .. } => {
+                let img = 1 - ((t - DEATH_STEP) / DEATH_STEP % 2) as usize;
+                s.sprite(&PLAYER_EXPLODE[img], f.player_x, PLAYER_Y);
             }
-            _ => {}
+            PlayerState::Waiting(_) => {}
         }
 
         match f.pshot {
@@ -1278,24 +1483,29 @@ impl Game {
 
         for (k, shot) in f.ashots.iter().enumerate() {
             match shot.state {
-                AShotState::Active => s.sprite(&ALIEN_SHOTS[k][shot.anim], shot.x, shot.y),
-                AShotState::Exploding { x, y, .. } => s.sprite(&ASHOT_EXPLODE, x, y),
-                AShotState::Idle => {}
+                AShotState::Active if shot.steps >= 2 => {
+                    s.sprite(&ALIEN_SHOTS[k][shot.anim], shot.x, shot.y)
+                }
+                AShotState::Blowing { blow } if blow >= ASHOT_BLOW => {
+                    s.sprite(&ALIEN_SHOTS[k][shot.anim], shot.x, shot.y)
+                }
+                AShotState::Blowing { .. } => s.sprite(&ASHOT_EXPLODE, shot.x - 2, shot.y + 2),
+                _ => {}
             }
         }
 
         match f.saucer {
-            Saucer::Flying { x, .. } => s.sprite(&SAUCER, x, SAUCER_Y),
-            Saucer::Exploding { x, .. } => s.sprite(&SAUCER_EXPLODE, x, SAUCER_Y),
-            Saucer::Score { x, points, .. } => s.text(x - 4, SAUCER_Y, &points.to_string()),
-            Saucer::None => {}
-        }
-
-        if !self.demo {
-            s.text(0, 240, &p.lives.to_string());
-            for i in 0..p.lives.saturating_sub(1).min(5) {
-                s.sprite(&PLAYER, 16 + 16 * i as i32, 240);
+            SaucerState::Flying { x, .. } => s.sprite(&SAUCER, x, SAUCER_Y),
+            SaucerState::Hit { x, ticks } if ticks > SAUCER_SCORE_TICK => {
+                if ticks < SAUCER_HIT_TICKS {
+                    s.sprite(&SAUCER_EXPLODE, x, SAUCER_Y);
+                }
             }
+            SaucerState::Hit { x, .. } => {
+                let points = SAUCER_SCORES[f.saucer_score_idx];
+                s.text(x, SAUCER_Y, &format!("{points:>3}"));
+            }
+            SaucerState::None => {}
         }
     }
 }
@@ -1317,13 +1527,22 @@ mod tests {
         }
     }
 
+    /// A one-player game that has just reached Playing (player still waiting to appear).
     fn started_game() -> Game {
         let mut g = Game::new(0);
         press(&mut g, |i| i.coin = true);
         press(&mut g, |i| i.start1 = true);
-        run(&mut g, INTRO_FRAMES + 2);
-        assert_eq!(g.mode, Mode::Playing);
+        while g.mode != Mode::Playing {
+            g.update(Input::default());
+        }
         g
+    }
+
+    /// Runs until the player has appeared.
+    fn player_visible(g: &mut Game) {
+        while g.field.player != PlayerState::Alive {
+            g.update(Input::default());
+        }
     }
 
     #[test]
@@ -1336,7 +1555,7 @@ mod tests {
         press(&mut g, |i| i.start2 = true);
         assert_eq!(g.credits, 0);
         assert_eq!(g.num_players, 2);
-        assert!(matches!(g.mode, Mode::Intro { .. }));
+        assert!(matches!(g.mode, Mode::Prompt { .. }));
     }
 
     #[test]
@@ -1346,6 +1565,28 @@ mod tests {
         press(&mut g, |i| i.start2 = true);
         assert_eq!(g.mode, Mode::WaitStart);
         assert_eq!(g.credits, 1);
+    }
+
+    #[test]
+    fn prompt_lasts_176_frames_then_player_waits_128() {
+        let mut g = Game::new(0);
+        press(&mut g, |i| i.coin = true);
+        press(&mut g, |i| i.start1 = true);
+        let mut frames = 1; // the frame that pressed start
+        while g.mode != Mode::Playing {
+            g.update(Input::default());
+            frames += 1;
+        }
+        assert!(
+            (PROMPT_FRAMES..=PROMPT_FRAMES + 2).contains(&frames),
+            "{frames}"
+        );
+        let mut waited = 0;
+        while g.field.player != PlayerState::Alive {
+            g.update(Input::default());
+            waited += 1;
+        }
+        assert_eq!(waited, PLAYER_DELAY);
     }
 
     #[test]
@@ -1361,41 +1602,89 @@ mod tests {
     }
 
     #[test]
-    fn rack_steps_two_pixels_per_cycle_and_reverses() {
+    fn rack_bumps_drop_and_reverse_in_one_move() {
         let mut shields = Shields::new();
         let mut r = Rack::new(FIRST_WAVE_Y);
         for _ in 0..ALIENS * 2 {
             r.step(&mut shields);
         }
         assert_eq!(r.ref_x, RACK_START_X + 2);
-        let mut cycles = 0;
-        while r.dir > 0 {
-            for _ in 0..ALIENS {
-                r.step(&mut shields);
-            }
-            cycles += 1;
-            assert!(cycles < 100);
+        let x = r.ref_x;
+        r.bump(true, false);
+        assert_eq!(r.dx, -2);
+        for _ in 0..ALIENS {
+            r.step(&mut shields);
         }
         assert_eq!(r.ref_y, FIRST_WAVE_Y + 8);
+        assert_eq!(r.ref_x, x - 2);
     }
 
     #[test]
-    fn lone_alien_moves_three_pixels_right() {
-        let mut shields = Shields::new();
+    fn rack_reaches_right_edge_column_213() {
+        let mut g = started_game();
+        let mut frames = 0;
+        while g.players[0].rack.dx > 0 {
+            g.update(Input::default());
+            frames += 1;
+            assert!(frames < 20_000);
+        }
+        let rightmost = (0..ALIENS)
+            .filter(|&i| g.players[0].rack.alive[i])
+            .map(|i| g.players[0].rack.pos[i].0)
+            .max()
+            .unwrap();
+        // Octopus/crab pixels reach cell column 13, so the bump comes at cell x 200.
+        assert_eq!(rightmost, 200);
+    }
+
+    #[test]
+    fn lone_alien_moves_three_right_after_a_left_bump() {
         let mut r = Rack::new(FIRST_WAVE_Y);
-        r.alive = [false; ALIENS];
-        r.alive[0] = true;
         r.count = 1;
-        r.step(&mut shields);
-        let x0 = r.ref_x;
-        r.step(&mut shields);
-        assert_eq!(r.ref_x, x0 + 3);
+        r.dx = -2;
+        r.bump(false, true);
+        assert_eq!(r.dx, 3);
+        r.count = 2;
+        r.dx = -2;
+        r.bump(false, true);
+        assert_eq!(r.dx, 2);
     }
 
     #[test]
-    fn saucer_23rd_shot_scores_300() {
-        assert_eq!(SAUCER_SCORES[(23 % 15) as usize], 300);
-        assert_eq!(SAUCER_SCORES[(38 % 15) as usize], 300);
+    fn saucer_8th_and_23rd_shot_score_300() {
+        assert_eq!(SAUCER_SCORES[8], 300);
+        assert_eq!(SAUCER_SCORES[23 % 15], 300);
+        assert_eq!(SAUCER_SCORES[38 % 15], 300);
+    }
+
+    #[test]
+    fn saucer_direction_follows_removed_shots() {
+        let mut g = started_game();
+        g.shot_removed();
+        assert_eq!(g.field.saucer_next, (SAUCER_LEFT_START, 2));
+        g.shot_removed();
+        assert_eq!(g.field.saucer_next, (SAUCER_RIGHT_START, -2));
+    }
+
+    #[test]
+    fn saucer_timer_waits_for_the_rack_to_drop() {
+        let mut g = started_game();
+        run(&mut g, 300);
+        assert_eq!(g.field.saucer_timer, SAUCER_TIME);
+        g.players[0].rack.ref_y = FIRST_WAVE_Y + 8;
+        run(&mut g, 10);
+        assert!(g.field.saucer_timer < SAUCER_TIME);
+    }
+
+    #[test]
+    fn reload_rate_thresholds() {
+        assert_eq!(reload_rate(0), 48);
+        assert_eq!(reload_rate(290), 48);
+        assert_eq!(reload_rate(300), 16);
+        assert_eq!(reload_rate(1090), 16);
+        assert_eq!(reload_rate(1100), 11);
+        assert_eq!(reload_rate(2100), 8);
+        assert_eq!(reload_rate(3100), 7);
     }
 
     #[test]
@@ -1427,27 +1716,75 @@ mod tests {
     }
 
     #[test]
-    fn shooting_an_alien_scores() {
+    fn aliens_hold_fire_until_48_frames_after_the_player_appears() {
         let mut g = started_game();
-        run(&mut g, 60);
-        // Bottom-row alien 2 sits over the gap between the first two shields.
-        let target = 2;
-        let mut i = Input {
+        player_visible(&mut g);
+        for _ in 0..ALIEN_FIRE_DELAY - 1 {
+            g.update(Input::default());
+            assert!(g.field.ashots.iter().all(|s| s.state == AShotState::Idle));
+        }
+        assert!(!g.field.alien_fire);
+        g.update(Input::default());
+        assert!(g.field.alien_fire);
+    }
+
+    #[test]
+    fn fire_needs_a_release_between_shots() {
+        let mut g = started_game();
+        player_visible(&mut g);
+        let fire = Input {
             fire: true,
             ..Default::default()
         };
-        for _ in 0..40 {
-            g.field.player_x = g.players[0].rack.pos[target].0;
-            let shot_x = g.field.player_x + 7;
-            assert!((0..SHIELD_H).all(|r| !g.players[0].shields.get(shot_x, SHIELD_Y + r)));
-            g.update(i);
-            i.fire = false;
-            if g.players[0].score > 0 || g.mode != Mode::Playing {
+        g.update(fire);
+        assert!(matches!(g.field.pshot, PShot::Flying { .. }));
+        // Hold fire until the shot is gone: no second shot.
+        while g.field.pshot != PShot::Ready {
+            g.update(fire);
+        }
+        g.update(fire);
+        assert_eq!(g.field.pshot, PShot::Ready);
+        g.update(Input::default());
+        g.update(fire);
+        assert!(matches!(g.field.pshot, PShot::Flying { .. }));
+    }
+
+    #[test]
+    fn shot_starts_at_the_barrel() {
+        let mut g = started_game();
+        player_visible(&mut g);
+        g.update(Input {
+            fire: true,
+            ..Default::default()
+        });
+        assert_eq!(
+            g.field.pshot,
+            PShot::Flying {
+                x: PLAYER_MIN_X + 8,
+                y: PSHOT_START_Y
+            }
+        );
+    }
+
+    #[test]
+    fn shooting_an_alien_scores() {
+        let mut g = started_game();
+        player_visible(&mut g);
+        g.field.alien_fire = false;
+        g.field.alien_fire_delay = u32::MAX;
+        // Bottom-row alien 2 sits over the gap between the first two shields.
+        let target = 2;
+        let mut fire = true;
+        for _ in 0..60 {
+            g.field.player_x = g.players[0].rack.pos[target].0 - 1;
+            g.update(Input {
+                fire,
+                ..Default::default()
+            });
+            fire = false;
+            if g.players[0].score > 0 {
                 break;
             }
-        }
-        if g.mode != Mode::Playing {
-            return; // killed by an alien shot first; nothing to check
         }
         assert_eq!(g.players[0].score, 10);
         assert!(!g.players[0].rack.alive[target]);
@@ -1455,9 +1792,31 @@ mod tests {
     }
 
     #[test]
+    fn death_lasts_60_frames_then_player_waits_at_the_left() {
+        let mut g = started_game();
+        player_visible(&mut g);
+        g.field.player_x = 100;
+        g.kill_player(false);
+        let mut frames = 0;
+        while matches!(g.field.player, PlayerState::Dying { .. }) {
+            g.update(Input::default());
+            frames += 1;
+        }
+        assert_eq!(frames, DEATH_FRAMES);
+        assert_eq!(g.field.player, PlayerState::Waiting(PLAYER_DELAY));
+        assert_eq!(g.field.player_x, PLAYER_MIN_X);
+        assert_eq!(g.players[0].lives, 2);
+        assert!(
+            !g.field.player_ok,
+            "the rack stays frozen until the player is back"
+        );
+    }
+
+    #[test]
     fn invasion_ends_game() {
         let mut g = started_game();
-        g.players[0].rack.ref_y = PLAYER_Y;
+        player_visible(&mut g);
+        g.players[0].rack.ref_y = INVADED_Y + 8;
         run(&mut g, DEATH_FRAMES + 60);
         assert!(matches!(g.mode, Mode::GameOver { .. }));
         assert_eq!(g.players[0].lives, 0);
@@ -1466,11 +1825,24 @@ mod tests {
     #[test]
     fn hi_score_updates_at_game_over() {
         let mut g = started_game();
+        player_visible(&mut g);
         g.add_score(120);
-        g.players[0].rack.ref_y = PLAYER_Y;
+        g.players[0].rack.ref_y = INVADED_Y + 8;
         run(&mut g, DEATH_FRAMES + 60);
         assert_eq!(g.take_hi_score_change(), Some(120));
         assert_eq!(g.take_hi_score_change(), None);
+    }
+
+    #[test]
+    fn game_over_goes_to_insert_coin() {
+        let mut g = started_game();
+        player_visible(&mut g);
+        g.players[0].rack.ref_y = INVADED_Y + 8;
+        while !matches!(g.mode, Mode::GameOver { .. }) {
+            g.update(Input::default());
+        }
+        run(&mut g, 10 * TYPE_FRAMES + LONG_DELAY + 1);
+        assert!(matches!(g.mode, Mode::InsertCoin { .. }));
     }
 
     #[test]
@@ -1479,13 +1851,25 @@ mod tests {
         press(&mut g, |i| i.coin = true);
         press(&mut g, |i| i.coin = true);
         press(&mut g, |i| i.start2 = true);
-        run(&mut g, INTRO_FRAMES + 2);
+        while g.mode != Mode::Playing {
+            g.update(Input::default());
+        }
+        player_visible(&mut g);
         assert_eq!(g.cur, 0);
         g.kill_player(false);
-        run(&mut g, DEATH_FRAMES + 2);
+        while g.mode == Mode::Playing {
+            g.update(Input::default());
+        }
+        assert!(matches!(g.mode, Mode::SwitchWait { .. }));
+        run(&mut g, LONG_DELAY + 1);
         assert_eq!(g.cur, 1);
-        assert!(matches!(g.mode, Mode::Intro { .. }));
+        assert!(matches!(g.mode, Mode::Prompt { .. }));
         assert_eq!(g.players[0].lives, 2);
+        while g.mode != Mode::Playing {
+            g.update(Input::default());
+        }
+        // After a switch the player can move at once.
+        assert_eq!(g.field.player, PlayerState::Alive);
     }
 
     #[test]
@@ -1495,10 +1879,24 @@ mod tests {
         assert!(g.demo);
         run(&mut g, 600);
         assert_eq!(g.drain_sounds().count(), 0);
-        g.kill_player(false);
-        run(&mut g, DEATH_FRAMES + 2);
+        if g.demo {
+            g.kill_player(false);
+            run(&mut g, DEATH_FRAMES + 2);
+        }
         assert!(!g.demo);
-        assert!(matches!(g.mode, Mode::InsertCoin { .. }));
+        assert!(matches!(
+            g.mode,
+            Mode::InsertCoin { .. } | Mode::Splash { .. }
+        ));
+    }
+
+    #[test]
+    fn demo_scores_nothing() {
+        let mut g = Game::new(0);
+        run(&mut g, script_frames(SPLASH) + 2);
+        assert!(g.demo);
+        g.add_score(100);
+        assert_eq!(g.players[2].score, 0);
     }
 
     #[test]
@@ -1517,10 +1915,13 @@ mod tests {
             g.render(&mut s);
         }
         press(&mut g, |i| i.coin = true);
-        press(&mut g, |i| i.start1 = true);
-        for _ in 0..3000 {
+        press(&mut g, |i| i.coin = true);
+        press(&mut g, |i| i.start2 = true);
+        for n in 0..20_000u32 {
             g.update(Input {
-                fire: g.frame.is_multiple_of(2),
+                fire: n % 2 == 0,
+                right: (n / 200) % 2 == 0,
+                left: (n / 200) % 2 == 1,
                 ..Default::default()
             });
             g.render(&mut s);
