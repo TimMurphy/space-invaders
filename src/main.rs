@@ -14,8 +14,42 @@ use std::time::{Duration, Instant};
 
 const FRAME: Duration = Duration::from_nanos(1_000_000_000 / 60);
 
+const USAGE: &str = "usage: space-invaders [--backend=x11|wayland]
+
+  --backend=NAME   Linux only: force the X11 or Wayland window system. By default
+                   Wayland is used when WAYLAND_DISPLAY is set, otherwise X11.
+                   The SPACE_INVADERS_BACKEND environment variable does the same.";
+
+/// The window-system override from the command line, falling back to the environment.
+fn parse_args(args: &[String], env_backend: Option<String>) -> Result<Option<String>, String> {
+    let mut backend = None;
+    let mut it = args.iter();
+    while let Some(arg) = it.next() {
+        if let Some(v) = arg.strip_prefix("--backend=") {
+            backend = Some(v.to_string());
+        } else if arg == "--backend" {
+            backend = Some(it.next().ok_or("--backend needs a value")?.clone());
+        } else {
+            return Err(format!("unknown argument {arg:?}"));
+        }
+    }
+    Ok(backend.or(env_backend.filter(|v| !v.is_empty())))
+}
+
 fn main() -> ExitCode {
-    match run() {
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    if args.iter().any(|a| a == "-h" || a == "--help") {
+        println!("{USAGE}");
+        return ExitCode::SUCCESS;
+    }
+    let backend = match parse_args(&args, std::env::var("SPACE_INVADERS_BACKEND").ok()) {
+        Ok(b) => b,
+        Err(e) => {
+            eprintln!("space-invaders: {e}\n{USAGE}");
+            return ExitCode::FAILURE;
+        }
+    };
+    match run(backend.as_deref()) {
         Ok(()) => ExitCode::SUCCESS,
         Err(e) => {
             eprintln!("space-invaders: {e}");
@@ -24,14 +58,14 @@ fn main() -> ExitCode {
     }
 }
 
-fn run() -> platform::Result<()> {
+fn run(backend: Option<&str>) -> platform::Result<()> {
     let hs_path = highscore::path();
     if hs_path.is_none() {
         eprintln!("space-invaders: no data directory found; the high score won't be saved");
     }
     let mut game = Game::new(hs_path.as_deref().map_or(0, highscore::load));
 
-    let mut window = platform::open_window("Space Invaders")?;
+    let mut window = platform::open_window("Space Invaders", backend)?;
     let audio = match platform::start_audio() {
         Ok(a) => Some(a),
         Err(e) => {
@@ -81,4 +115,42 @@ fn run() -> platform::Result<()> {
         }
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::parse_args;
+
+    fn args(a: &[&str]) -> Vec<String> {
+        a.iter().map(|s| s.to_string()).collect()
+    }
+
+    #[test]
+    fn flag_forms_and_env_fallback() {
+        assert_eq!(parse_args(&args(&[]), None), Ok(None));
+        assert_eq!(
+            parse_args(&args(&["--backend=x11"]), None),
+            Ok(Some("x11".into()))
+        );
+        assert_eq!(
+            parse_args(&args(&["--backend", "wayland"]), None),
+            Ok(Some("wayland".into()))
+        );
+        assert_eq!(
+            parse_args(&args(&[]), Some("x11".into())),
+            Ok(Some("x11".into()))
+        );
+        assert_eq!(parse_args(&args(&[]), Some("".into())), Ok(None));
+        // The flag beats the environment.
+        assert_eq!(
+            parse_args(&args(&["--backend=wayland"]), Some("x11".into())),
+            Ok(Some("wayland".into()))
+        );
+    }
+
+    #[test]
+    fn bad_arguments() {
+        assert!(parse_args(&args(&["--backend"]), None).is_err());
+        assert!(parse_args(&args(&["--fast"]), None).is_err());
+    }
 }

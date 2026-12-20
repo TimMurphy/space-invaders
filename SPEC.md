@@ -93,7 +93,7 @@ Rules to replicate include (not exhaustive):
 - Window creation and input use each OS's native window system directly, with a self-written platform layer per OS:
   - **Windows:** Win32
   - **macOS:** Cocoa (AppKit)
-  - **Linux:** Both X11 and Wayland, each with its own native backend. The backend is chosen at runtime: Wayland if `WAYLAND_DISPLAY` is set, otherwise X11. An override (environment variable and/or command-line flag) can force either one.
+  - **Linux:** Both X11 and Wayland, each with its own native backend. The backend is chosen at runtime: Wayland if `WAYLAND_DISPLAY` is set, otherwise X11. If Wayland was chosen this way and fails to start, the game warns on stderr and falls back to X11. The `--backend=x11|wayland` command-line flag, or the `SPACE_INVADERS_BACKEND` environment variable, forces one backend with no fallback; the flag takes precedence.
 - The game always runs fullscreen. There is no windowed mode, so no window decorations (title bar, borders) are drawn or required, including on Wayland.
 - The game renders at a fixed internal resolution of 224×256 (width × height, portrait), matching the original arcade's rotated monitor. It is scaled up by the largest whole-number factor that fits the screen. The remaining space is filled with black bars (letterboxing/pillarboxing). No stretching or non-integer scaling.
 - Audio output uses each OS's native audio API directly, with a self-written audio layer per OS:
@@ -130,3 +130,4 @@ TBD
 - 2026-12-20 — Linux audio uses ALSA only.
 - 2026-12-20 — The game runs silently if audio is unavailable.
 - 2026-12-20 — Recorded provisional overlay band rows. Corrected the march description: its tempo follows the number of invaders left.
+- 2026-12-20 — Linux backend override named: `--backend=x11|wayland` flag or `SPACE_INVADERS_BACKEND`. An automatically chosen Wayland backend falls back to X11 if it fails.
