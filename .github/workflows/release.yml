@@ -1,0 +1,175 @@
+name: Release
+
+# Pushing a tag like v1.2.3 builds the game for each OS and publishes a GitHub release
+# with the three downloads attached. Pull requests that change this workflow build and
+# package everything too, but don't publish, so the packaging is tested before a release.
+on:
+  push:
+    tags: ["v*"]
+  pull_request:
+    paths: [".github/workflows/release.yml"]
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  package:
+    name: Package ${{ matrix.name }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: Linux
+            # The oldest supported runner, so the binary works on older distributions.
+            os: ubuntu-22.04
+          - name: Windows
+            os: windows-latest
+          - name: macOS
+            os: macos-latest
+    runs-on: ${{ matrix.os }}
+    steps:
+      # This repository uses SHA-256 object IDs, which actions/checkout can't fetch.
+      - name: Check out
+        shell: bash
+        run: |
+          git init --quiet --object-format=sha256 .
+          git remote add origin "${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}.git"
+          git fetch --quiet --depth=1 origin "${GITHUB_REF}"
+          git checkout --quiet --detach FETCH_HEAD
+          git log -1 --format='Checked out %H'
+
+      - name: Work out the version
+        id: version
+        shell: bash
+        run: |
+          crate=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)
+          if [[ "$GITHUB_REF" == refs/tags/* ]]; then
+            tag="${GITHUB_REF#refs/tags/}"
+            if [[ "$tag" != "v$crate" ]]; then
+              echo "::error::Tag $tag doesn't match Cargo.toml version $crate (expected v$crate)"
+              exit 1
+            fi
+            version="$tag"
+          else
+            version="v$crate-test"
+          fi
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+          echo "crate=$crate" >> "$GITHUB_OUTPUT"
+          echo "Packaging $version"
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ runner.os == 'macOS' && 'aarch64-apple-darwin,x86_64-apple-darwin' || '' }}
+
+      - name: Install ALSA development files
+        if: runner.os == 'Linux'
+        run: sudo apt-get update && sudo apt-get install -y libasound2-dev pkg-config
+
+      - name: Package for Linux
+        if: runner.os == 'Linux'
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
+        run: |
+          cargo build --release --locked
+          dir="space-invaders-$VERSION-linux-x86_64"
+          mkdir "$dir"
+          cp target/release/space-invaders README.md LICENSE "$dir/"
+          tar -czf "$dir.tar.gz" "$dir"
+          mkdir dist && mv "$dir.tar.gz" dist/
+
+      - name: Package for Windows
+        if: runner.os == 'Windows'
+        shell: pwsh
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
+        run: |
+          cargo build --release --locked
+          $dir = "space-invaders-$env:VERSION-windows-x86_64"
+          New-Item -ItemType Directory $dir | Out-Null
+          Copy-Item target/release/space-invaders.exe, README.md, LICENSE $dir
+          New-Item -ItemType Directory dist | Out-Null
+          Compress-Archive -Path $dir -DestinationPath "dist/$dir.zip"
+
+      - name: Package for macOS
+        if: runner.os == 'macOS'
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
+          CRATE_VERSION: ${{ steps.version.outputs.crate }}
+        run: |
+          cargo build --release --locked --target aarch64-apple-darwin
+          cargo build --release --locked --target x86_64-apple-darwin
+
+          # One universal app for Apple Silicon and Intel Macs.
+          app="Space Invaders.app"
+          mkdir -p "$app/Contents/MacOS"
+          lipo -create -output "$app/Contents/MacOS/space-invaders" \
+            target/aarch64-apple-darwin/release/space-invaders \
+            target/x86_64-apple-darwin/release/space-invaders
+          cat > "$app/Contents/Info.plist" <<EOF
+          <?xml version="1.0" encoding="UTF-8"?>
+          <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+          <plist version="1.0">
+          <dict>
+            <key>CFBundleName</key><string>Space Invaders</string>
+            <key>CFBundleDisplayName</key><string>Space Invaders</string>
+            <key>CFBundleIdentifier</key><string>io.github.timmurphy.space-invaders</string>
+            <key>CFBundleExecutable</key><string>space-invaders</string>
+            <key>CFBundlePackageType</key><string>APPL</string>
+            <key>CFBundleShortVersionString</key><string>$CRATE_VERSION</string>
+            <key>CFBundleVersion</key><string>$CRATE_VERSION</string>
+            <key>LSMinimumSystemVersion</key><string>11.0</string>
+            <key>LSApplicationCategoryType</key><string>public.app-category.arcade-games</string>
+            <key>NSHighResolutionCapable</key><true/>
+          </dict>
+          </plist>
+          EOF
+          plutil -lint "$app/Contents/Info.plist"
+          lipo -info "$app/Contents/MacOS/space-invaders"
+
+          # Ad-hoc signature: not trusted by Gatekeeper, but Apple Silicon won't run
+          # unsigned code at all.
+          codesign --force --deep --sign - "$app"
+          codesign --verify --verbose "$app"
+
+          dir="space-invaders-$VERSION-macos-universal"
+          mkdir "$dir"
+          mv "$app" "$dir/"
+          cp README.md LICENSE "$dir/"
+          mkdir dist
+          # ditto keeps the app bundle's structure, permissions and signature.
+          ditto -c -k --keepParent "$dir" "dist/$dir.zip"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: package-${{ matrix.name }}
+          path: dist/*
+          retention-days: 7
+
+  release:
+    name: Publish release
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: package
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: package-*
+          path: dist
+          merge-multiple: true
+
+      - name: Create the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          ls -l dist
+          gh release create "$TAG" dist/* \
+            --repo "$GITHUB_REPOSITORY" \
+            --title "Space Invaders $TAG" \
+            --generate-notes \
+            --verify-tag
