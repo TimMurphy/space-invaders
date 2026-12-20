@@ -124,8 +124,40 @@ and macOS, merged 12:48.**
 **Required checks.** All three CI checks are now required before anything can merge into
 `main`.
 
+**12:53 — [#11](https://github.com/TimMurphy/space-invaders/pull/11) This history,
+merged 12:58.** It was the first pull request merged with the CI checks required.
+
+## Early afternoon: the first release
+
+**13:01 — [#12](https://github.com/TimMurphy/space-invaders/pull/12) Release workflow,
+merged 13:04.**
+- **What it does:** pushing a version tag builds the game on each OS and publishes a
+  GitHub release that anyone can download from, without a GitHub account. The tag must
+  match the version in `Cargo.toml`.
+- **The downloads:** a Linux `.tar.gz`, built on Ubuntu 22.04 to work on older
+  distributions; a Windows `.zip`; and a universal macOS **Space Invaders.app** for Apple
+  Silicon and Intel, ad-hoc signed so it runs.
+- **How it was tested:** the pull request ran the full packaging without publishing. That
+  confirmed the macOS app contains both architectures and that its signature verifies.
+- **Not signed:** the builds aren't code-signed or notarised, so Windows and macOS warn
+  the first time. The README explains how to get past that.
+
+**13:06 — Tag `v0.1.0` pushed** on `main` (`5be4565`).
+
+**13:08 — [Space Invaders v0.1.0](https://github.com/TimMurphy/space-invaders/releases/tag/v0.1.0)
+published.** The release workflow built all three packages and published the release
+with them attached:
+
+| Download | Size |
+| -------- | ---- |
+| `space-invaders-v0.1.0-linux-x86_64.tar.gz` | 540 KB |
+| `space-invaders-v0.1.0-windows-x86_64.zip` | 159 KB |
+| `space-invaders-v0.1.0-macos-universal.zip` | 529 KB |
+
 ## Where things stand
 
+- **Released:** [v0.1.0](https://github.com/TimMurphy/space-invaders/releases/tag/v0.1.0)
+  can be downloaded for Linux, Windows and macOS.
 - **Done:** every requirement in the spec is implemented. The spec has no open questions.
 - **Not yet tried on real hardware:** Windows and macOS have been built and tested by CI
   but never played. The sound hasn't been listened to on any platform. Wayland hasn't
