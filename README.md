@@ -14,7 +14,34 @@ specification.
 | Windows         | Win32\*  | WASAPI\*      |
 | macOS           | Cocoa\*  | Core Audio\*  |
 
-\* Compiles, but hasn't been run on that operating system yet.
+\* Builds and passes its tests on that operating system in CI, but hasn't been played on it
+yet.
+
+## Download
+
+Ready-to-run builds for Linux, Windows and macOS are on the
+[Releases page](https://github.com/TimMurphy/space-invaders/releases). No Rust needed.
+
+- **Windows:** unzip and run `space-invaders.exe`. The build isn't code-signed, so
+  SmartScreen may warn the first time. Choose **More info**, then **Run anyway**.
+- **macOS:** unzip and open **Space Invaders.app**. It runs on Apple Silicon and Intel
+  Macs. The app isn't notarised by Apple, so the first time, right-click it and choose
+  **Open**. Or run `xattr -dr com.apple.quarantine "Space Invaders.app"` in Terminal.
+- **Linux (x86-64):** extract and run `./space-invaders`. It needs ALSA's runtime library
+  (`libasound2`), which almost every desktop has.
+
+### Making a release
+
+Set `version` in `Cargo.toml`, merge that, then tag `main` with the same version and push
+the tag:
+
+```sh
+git tag v0.1.0
+git push origin v0.1.0
+```
+
+The [Release workflow](.github/workflows/release.yml) builds all three, checks that the
+tag matches `Cargo.toml`, and publishes the release with the downloads attached.
 
 ## Building and running (Linux)
 
