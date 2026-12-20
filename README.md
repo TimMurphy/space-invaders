@@ -7,12 +7,14 @@ specification.
 
 ## Status
 
-| Platform        | Window  | Sound   |
-| --------------- | ------- | ------- |
-| Linux (X11)     | Done    | ALSA    |
-| Linux (Wayland) | Done    | ALSA    |
-| Windows         | Not yet | Not yet |
-| macOS           | Not yet | Not yet |
+| Platform        | Window   | Sound    |
+| --------------- | -------- | -------- |
+| Linux (X11)     | Done     | ALSA     |
+| Linux (Wayland) | Done     | ALSA     |
+| Windows         | Win32\*  | WASAPI\* |
+| macOS           | Not yet  | Not yet  |
+
+\* Compiles, but hasn't been run on Windows yet.
 
 ## Building and running (Linux)
 
@@ -29,6 +31,18 @@ The game uses Wayland when `WAYLAND_DISPLAY` is set and X11 otherwise. To force 
 cargo run --release -- --backend=x11       # or --backend=wayland
 SPACE_INVADERS_BACKEND=x11 cargo run --release
 ```
+
+## Building and running (Windows)
+
+You need [Rust](https://rustup.rs) with the Visual Studio C++ build tools that rustup offers
+to install. Then, from a terminal:
+
+```sh
+cargo run --release
+```
+
+Release builds don't open a console window. When started from a terminal, warnings still
+appear there; fatal errors also show a message box.
 
 ## Controls
 

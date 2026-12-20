@@ -1,5 +1,8 @@
 //! Space Invaders: a re-creation of the 1978 arcade game.
 
+// Release builds on Windows don't open a console window of their own.
+#![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
+
 mod game;
 mod highscore;
 mod platform;
@@ -37,6 +40,7 @@ fn parse_args(args: &[String], env_backend: Option<String>) -> Result<Option<Str
 }
 
 fn main() -> ExitCode {
+    platform::init();
     let args: Vec<String> = std::env::args().skip(1).collect();
     if args.iter().any(|a| a == "-h" || a == "--help") {
         println!("{USAGE}");
@@ -52,7 +56,7 @@ fn main() -> ExitCode {
     match run(backend.as_deref()) {
         Ok(()) => ExitCode::SUCCESS,
         Err(e) => {
-            eprintln!("space-invaders: {e}");
+            platform::report_fatal(&e.to_string());
             ExitCode::FAILURE
         }
     }
