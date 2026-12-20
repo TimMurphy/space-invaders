@@ -44,6 +44,21 @@ Rules to replicate include (not exhaustive):
   - **macOS:** `~/Library/Application Support/space-invaders/`
 - A missing or corrupt high-score file is treated as a high score of 0, not as an error.
 
+### Operator settings (DIP switches)
+
+- The original's operator DIP switches are set in a plain-text `settings` file in the same per-user data folder as the high score. They can't be changed from inside the game, as on the original, where they were switches inside the cabinet.
+- Settings, with the original's defaults:
+
+  | Setting      | Values            | Default | Original switch |
+  | ------------ | ----------------- | ------- | --------------- |
+  | `ships`      | 3, 4, 5 or 6      | 3       | DIP3 + DIP5     |
+  | `extra_ship` | 1500 or 1000      | 1500    | DIP6            |
+  | `coin_info`  | on or off         | on      | DIP7            |
+
+- `coin_info = off` hides the "*1 PLAYER  1 COIN" and "*2 PLAYERS 2 COINS" lines on the insert-coin screen.
+- The format is `name = value` lines, with `#` comments. If the file is missing, the game creates it with the defaults and explanatory comments. Unknown settings and bad values are reported on stderr and that setting keeps its default.
+- DIP4 (the board's power-on self-test) and the tilt switch are not emulated.
+
 ## 3. Controls
 
 | Key               | Action                               |
@@ -131,3 +146,4 @@ TBD
 - 2026-12-20 — The game runs silently if audio is unavailable.
 - 2026-12-20 — Recorded provisional overlay band rows. Corrected the march description: its tempo follows the number of invaders left.
 - 2026-12-20 — Linux backend override named: `--backend=x11|wayland` flag or `SPACE_INVADERS_BACKEND`. An automatically chosen Wayland backend falls back to X11 if it fails.
+- 2026-12-20 — Added operator settings (the original's DIP switches: ships, extra-ship score, coin info), set in a `settings` file, not changeable in game.

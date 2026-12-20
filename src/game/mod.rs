@@ -12,6 +12,7 @@ pub mod font;
 pub mod screen;
 pub mod sprites;
 
+use crate::settings::Dips;
 use screen::{Screen, W};
 use sprites::{
     ALIEN_EXPLODE, ALIEN_PUSHING_Y, ALIEN_SHOTS, ALIEN_UPSIDE_Y, ASHOT_EXPLODE, CRAB, OCTOPUS,
@@ -362,10 +363,10 @@ struct PlayerData {
 }
 
 impl PlayerData {
-    fn new() -> Self {
+    fn new(ships: u32) -> Self {
         PlayerData {
             score: 0,
-            lives: 3,
+            lives: ships,
             extra_used: false,
             wave: 0,
             rack: Rack::new(FIRST_WAVE_Y),
@@ -720,13 +721,15 @@ static COIN_EXTRA_C: &[ScriptItem] = &[Text {
     typed: false,
 }];
 
-static COIN_TABLE: &[ScriptItem] = &[
-    Text {
-        x: 48,
-        y: 144,
-        s: "<1 OR 2 PLAYERS>  ",
-        typed: true,
-    },
+static COIN_PLAYERS: &[ScriptItem] = &[Text {
+    x: 48,
+    y: 144,
+    s: "<1 OR 2 PLAYERS>  ",
+    typed: true,
+}];
+
+/// The coin table, shown only when the coin-info DIP switch is on ($0BB7).
+static COIN_INFO: &[ScriptItem] = &[
     Text {
         x: 48,
         y: 168,
@@ -739,8 +742,9 @@ static COIN_TABLE: &[ScriptItem] = &[
         s: "*2 PLAYERS 2 COINS",
         typed: true,
     },
-    Pause(LONG_DELAY),
 ];
+
+static COIN_PAUSE: &[ScriptItem] = &[Pause(LONG_DELAY)];
 
 /// An alien walks along the top to above the extra C ($1FD5) and shoots it.
 static COIN_SHOOT_C: &[ScriptItem] = &[
@@ -771,11 +775,19 @@ fn splash_script(animated: bool) -> [&'static [ScriptItem]; 3] {
     }
 }
 
-fn coin_script(animated: bool) -> [&'static [ScriptItem]; 4] {
+fn coin_script(animated: bool, coin_info: bool) -> [&'static [ScriptItem]; 6] {
+    let info: &[ScriptItem] = if coin_info { COIN_INFO } else { &[] };
     if animated {
-        [COIN_HEADER, COIN_EXTRA_C, COIN_TABLE, COIN_SHOOT_C]
+        [
+            COIN_HEADER,
+            COIN_EXTRA_C,
+            COIN_PLAYERS,
+            info,
+            COIN_PAUSE,
+            COIN_SHOOT_C,
+        ]
     } else {
-        [COIN_HEADER, &[], COIN_TABLE, &[]]
+        [COIN_HEADER, &[], COIN_PLAYERS, info, COIN_PAUSE, &[]]
     }
 }
 
@@ -872,6 +884,8 @@ fn shot_hits_sprite(x: i32, y: i32, s: &Sprite, sx: i32, sy: i32) -> bool {
 }
 
 pub struct Game {
+    /// Operator settings (the original's DIP switches).
+    dips: Dips,
     mode: Mode,
     /// Whether this attract cycle uses the animated variants. Starts plain ($20EC = 1).
     splash_animate: bool,
@@ -894,13 +908,14 @@ pub struct Game {
 }
 
 impl Game {
-    pub fn new(hi_score: u32) -> Self {
+    pub fn new(hi_score: u32, dips: Dips) -> Self {
         Game {
+            dips,
             mode: Mode::Splash { t: 0 },
             splash_animate: false,
             demo: false,
             demo_cmd: 0,
-            players: [PlayerData::new(), PlayerData::new(), PlayerData::new()],
+            players: std::array::from_fn(|_| PlayerData::new(dips.ships)),
             cur: 0,
             num_players: 1,
             field: Field::new(PLAYER_DELAY),
@@ -965,13 +980,14 @@ impl Game {
                 }
             }
             Mode::InsertCoin { t } => {
-                self.mode = if t >= script_frames(&coin_script(self.splash_animate)) {
-                    // The next attract cycle uses the other variant ($0BDA).
-                    self.splash_animate = !self.splash_animate;
-                    Mode::Splash { t: 0 }
-                } else {
-                    Mode::InsertCoin { t: t + 1 }
-                };
+                self.mode =
+                    if t >= script_frames(&coin_script(self.splash_animate, self.dips.coin_info)) {
+                        // The next attract cycle uses the other variant ($0BDA).
+                        self.splash_animate = !self.splash_animate;
+                        Mode::Splash { t: 0 }
+                    } else {
+                        Mode::InsertCoin { t: t + 1 }
+                    };
             }
             Mode::WaitStart => {}
             Mode::Prompt { t, player_delay } => {
@@ -1036,8 +1052,8 @@ impl Game {
     fn start_game(&mut self, players: usize) {
         self.credits -= players as u32;
         self.num_players = players;
-        self.players[0] = PlayerData::new();
-        self.players[1] = PlayerData::new();
+        self.players[0] = PlayerData::new(self.dips.ships);
+        self.players[1] = PlayerData::new(self.dips.ships);
         self.cur = 0;
         self.demo = false;
         self.ground = [true; W as usize];
@@ -1049,7 +1065,7 @@ impl Game {
     }
 
     fn start_demo(&mut self) {
-        self.players[2] = PlayerData::new();
+        self.players[2] = PlayerData::new(self.dips.ships);
         self.cur = 2;
         self.num_players = 1;
         self.demo = true;
@@ -1197,9 +1213,10 @@ impl Game {
         if self.demo {
             return; // the demo player scores nothing ($0A63)
         }
+        let extra_at = self.dips.extra_ship_at;
         let p = &mut self.players[self.cur];
         p.score = (p.score + points) % 10000;
-        if !p.extra_used && p.score >= 1500 {
+        if !p.extra_used && p.score >= extra_at {
             p.extra_used = true;
             p.lives += 1;
             self.sfx(Sfx::ExtraLife);
@@ -1552,7 +1569,9 @@ impl Game {
 
         match self.mode {
             Mode::Splash { t } => render_script(s, &splash_script(self.splash_animate), t),
-            Mode::InsertCoin { t } => render_script(s, &coin_script(self.splash_animate), t),
+            Mode::InsertCoin { t } => {
+                render_script(s, &coin_script(self.splash_animate, self.dips.coin_info), t)
+            }
             Mode::WaitStart => {
                 s.text(96, 96, "PUSH");
                 let msg = if self.credits < 2 {
@@ -1689,7 +1708,7 @@ mod tests {
 
     /// A one-player game that has just reached Playing (player still waiting to appear).
     fn started_game() -> Game {
-        let mut g = Game::new(0);
+        let mut g = Game::new(0, Dips::default());
         press(&mut g, |i| i.coin = true);
         press(&mut g, |i| i.start1 = true);
         while g.mode != Mode::Playing {
@@ -1707,7 +1726,7 @@ mod tests {
 
     #[test]
     fn coin_and_start_uses_credit() {
-        let mut g = Game::new(0);
+        let mut g = Game::new(0, Dips::default());
         press(&mut g, |i| i.coin = true);
         press(&mut g, |i| i.coin = true);
         assert_eq!(g.credits, 2);
@@ -1720,7 +1739,7 @@ mod tests {
 
     #[test]
     fn start_needs_enough_credits() {
-        let mut g = Game::new(0);
+        let mut g = Game::new(0, Dips::default());
         press(&mut g, |i| i.coin = true);
         press(&mut g, |i| i.start2 = true);
         assert_eq!(g.mode, Mode::WaitStart);
@@ -1729,7 +1748,7 @@ mod tests {
 
     #[test]
     fn prompt_lasts_176_frames_then_player_waits_128() {
-        let mut g = Game::new(0);
+        let mut g = Game::new(0, Dips::default());
         press(&mut g, |i| i.coin = true);
         press(&mut g, |i| i.start1 = true);
         let mut frames = 1; // the frame that pressed start
@@ -2007,7 +2026,7 @@ mod tests {
 
     #[test]
     fn two_players_alternate_after_death() {
-        let mut g = Game::new(0);
+        let mut g = Game::new(0, Dips::default());
         press(&mut g, |i| i.coin = true);
         press(&mut g, |i| i.coin = true);
         press(&mut g, |i| i.start2 = true);
@@ -2034,7 +2053,7 @@ mod tests {
 
     #[test]
     fn attract_runs_demo_silently_then_insert_coin() {
-        let mut g = Game::new(0);
+        let mut g = Game::new(0, Dips::default());
         run(&mut g, script_frames(&splash_script(false)) + 2);
         assert!(g.demo);
         run(&mut g, 600);
@@ -2066,7 +2085,7 @@ mod tests {
 
     #[test]
     fn attract_alternates_plain_and_animated() {
-        let mut g = Game::new(0);
+        let mut g = Game::new(0, Dips::default());
         assert!(!g.splash_animate, "the first cycle is plain");
         until_mode(&mut g, |m| matches!(m, Mode::InsertCoin { .. }));
         until_mode(&mut g, |m| matches!(m, Mode::Splash { .. }));
@@ -2110,8 +2129,8 @@ mod tests {
 
     #[test]
     fn coin_screen_shoots_the_extra_c() {
-        let parts = coin_script(true);
-        let shot_start = script_frames(&parts[..3]) + item_frames(&COIN_SHOOT_C[0]);
+        let parts = coin_script(true, true);
+        let shot_start = script_frames(&parts[..5]) + item_frames(&COIN_SHOOT_C[0]);
         let mut s = Screen::new();
         render_script(&mut s, &parts, shot_start);
         let c_lit = |s: &Screen| (0..8).any(|dx| (0..8).any(|dy| s.get(120 + dx, 112 + dy)));
@@ -2142,9 +2161,60 @@ mod tests {
         assert_eq!(*lit.last().unwrap(), to + 1 + 11);
     }
 
+    fn game_with(dips: Dips) -> Game {
+        let mut g = Game::new(0, dips);
+        press(&mut g, |i| i.coin = true);
+        press(&mut g, |i| i.start1 = true);
+        while g.mode != Mode::Playing {
+            g.update(Input::default());
+        }
+        g
+    }
+
+    #[test]
+    fn dip_ships_per_game() {
+        for ships in 3..=6 {
+            let g = game_with(Dips {
+                ships,
+                ..Dips::default()
+            });
+            assert_eq!(g.players[0].lives, ships);
+        }
+    }
+
+    #[test]
+    fn dip_extra_ship_at_1000() {
+        let mut g = game_with(Dips {
+            extra_ship_at: 1000,
+            ..Dips::default()
+        });
+        g.add_score(990);
+        assert_eq!(g.players[0].lives, 3);
+        g.add_score(10);
+        assert_eq!(g.players[0].lives, 4);
+    }
+
+    #[test]
+    fn dip_coin_info_off_hides_the_coin_table() {
+        let coin_line_shown = |coin_info: bool| {
+            let parts = coin_script(false, coin_info);
+            let mut s = Screen::new();
+            render_script(&mut s, &parts, script_frames(&parts) - 1);
+            // "*1 PLAYER  1 COIN" is at y 168.
+            (0..W).any(|x| (168..176).any(|y| s.get(x, y)))
+        };
+        assert!(coin_line_shown(true));
+        assert!(!coin_line_shown(false));
+        // Without the table the screen still keeps its two-second pause.
+        assert_eq!(
+            script_frames(&coin_script(false, false)),
+            SHORT_DELAY + 18 * TYPE_FRAMES + LONG_DELAY
+        );
+    }
+
     #[test]
     fn demo_scores_nothing() {
-        let mut g = Game::new(0);
+        let mut g = Game::new(0, Dips::default());
         run(&mut g, script_frames(&splash_script(false)) + 2);
         assert!(g.demo);
         g.add_score(100);
@@ -2160,7 +2230,7 @@ mod tests {
 
     #[test]
     fn render_does_not_panic_in_any_mode() {
-        let mut g = Game::new(0);
+        let mut g = Game::new(0, Dips::default());
         let mut s = Screen::new();
         for _ in 0..3000 {
             g.update(Input::default());

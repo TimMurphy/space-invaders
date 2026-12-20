@@ -6,6 +6,7 @@
 mod game;
 mod highscore;
 mod platform;
+mod settings;
 mod synth;
 mod video;
 
@@ -65,9 +66,22 @@ fn main() -> ExitCode {
 fn run(backend: Option<&str>) -> platform::Result<()> {
     let hs_path = highscore::path();
     if hs_path.is_none() {
-        eprintln!("space-invaders: no data directory found; the high score won't be saved");
+        eprintln!(
+            "space-invaders: no data directory found; the high score won't be saved and default settings are used"
+        );
     }
-    let mut game = Game::new(hs_path.as_deref().map_or(0, highscore::load));
+    let dips = match highscore::app_dir() {
+        Some(dir) => {
+            let path = dir.join(settings::FILE);
+            let (dips, warnings) = settings::load(&path);
+            for w in warnings {
+                eprintln!("space-invaders: settings: {w} ({})", path.display());
+            }
+            dips
+        }
+        None => settings::Dips::default(),
+    };
+    let mut game = Game::new(hs_path.as_deref().map_or(0, highscore::load), dips);
 
     let mut window = platform::open_window("Space Invaders", backend)?;
     let audio = match platform::start_audio() {
