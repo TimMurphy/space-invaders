@@ -40,6 +40,20 @@ impl Screen {
         }
     }
 
+    pub fn unset(&mut self, x: i32, y: i32) {
+        if (0..W).contains(&x) && (0..H).contains(&y) {
+            self.px[(y * W + x) as usize] = 0;
+        }
+    }
+
+    pub fn clear_rect(&mut self, x: i32, y: i32, w: i32, h: i32) {
+        for yy in y..y + h {
+            for xx in x..x + w {
+                self.unset(xx, yy);
+            }
+        }
+    }
+
     pub fn get(&self, x: i32, y: i32) -> bool {
         (0..W).contains(&x) && (0..H).contains(&y) && self.px[(y * W + x) as usize] != 0
     }

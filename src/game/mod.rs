@@ -14,8 +14,8 @@ pub mod sprites;
 
 use screen::{Screen, W};
 use sprites::{
-    ALIEN_EXPLODE, ALIEN_SHOTS, ASHOT_EXPLODE, CRAB, OCTOPUS, PLAYER, PLAYER_EXPLODE,
-    PSHOT_EXPLODE, SAUCER, SAUCER_EXPLODE, SHIELD, SQUID, Sprite, overlap,
+    ALIEN_EXPLODE, ALIEN_PUSHING_Y, ALIEN_SHOTS, ALIEN_UPSIDE_Y, ASHOT_EXPLODE, CRAB, OCTOPUS,
+    PLAYER, PLAYER_EXPLODE, PSHOT_EXPLODE, SAUCER, SAUCER_EXPLODE, SHIELD, SQUID, Sprite, overlap,
 };
 
 /// Buttons held down this frame.
@@ -549,6 +549,8 @@ enum Mode {
     },
 }
 
+/// One step of an attract-mode screen. Items are applied in order onto the screen, the way
+/// the ROM writes to video memory, so later items can overwrite or erase earlier ones.
 enum ScriptItem {
     Text {
         x: i32,
@@ -562,12 +564,29 @@ enum ScriptItem {
         y: i32,
     },
     Pause(u32),
+    /// SplashSprite ($1868): a sprite moving 1 px per frame from `from` towards `to`. It
+    /// isn't drawn on the move that reaches `to`, so it rests one pixel short. Its image
+    /// alternates every 4 moves, and each draw overwrites its whole 16x8 cell.
+    Walk {
+        imgs: &'static [Sprite; 2],
+        from: i32,
+        to: i32,
+        y: i32,
+    },
+    Erase {
+        x: i32,
+        y: i32,
+        w: i32,
+        h: i32,
+    },
+    /// The squiggly shot fired at the extra "C" ($189E), which then blanks the C.
+    ShootC,
 }
 
-use ScriptItem::{Pause, Sprite as Spr, Text};
+use ScriptItem::{Erase, Pause, ShootC, Sprite as Spr, Text, Walk};
 
-/// Splash screen ($0AEA-$0B5A).
-static SPLASH: &[ScriptItem] = &[
+/// Splash screen ($0AEA-$0B47). The plain and animated versions alternate.
+static SPLASH_PLAY: &[ScriptItem] = &[
     Pause(SHORT_DELAY),
     Text {
         x: 96,
@@ -575,6 +594,20 @@ static SPLASH: &[ScriptItem] = &[
         s: "PLAY",
         typed: true,
     },
+];
+
+/// "PLAy" with the upside-down Y ($1CFA); '^' is that character.
+static SPLASH_PLAY_UPSIDE_DOWN: &[ScriptItem] = &[
+    Pause(SHORT_DELAY),
+    Text {
+        x: 96,
+        y: 64,
+        s: "PLA^",
+        typed: true,
+    },
+];
+
+static SPLASH_TABLE: &[ScriptItem] = &[
     Text {
         x: 56,
         y: 88,
@@ -636,8 +669,40 @@ static SPLASH: &[ScriptItem] = &[
     Pause(LONG_DELAY),
 ];
 
+/// An alien walks in, drags the upside-down Y off, and pushes a correct one in
+/// ($1A95, $1BB0, $1FC9), then its body is cleared away leaving the Y ($0B3F).
+static SPLASH_FIX_Y: &[ScriptItem] = &[
+    Walk {
+        imgs: &SQUID,
+        from: 222,
+        to: 126,
+        y: 64,
+    },
+    Walk {
+        imgs: &ALIEN_UPSIDE_Y,
+        from: 120,
+        to: 223,
+        y: 64,
+    },
+    Pause(SHORT_DELAY),
+    Walk {
+        imgs: &ALIEN_PUSHING_Y,
+        from: 223,
+        to: 119,
+        y: 64,
+    },
+    Pause(SHORT_DELAY),
+    Erase {
+        x: 125,
+        y: 64,
+        w: 10,
+        h: 8,
+    },
+    Pause(LONG_DELAY),
+];
+
 /// Insert-coin screen ($0B89-$0BE5).
-static INSERT_COIN: &[ScriptItem] = &[
+static COIN_HEADER: &[ScriptItem] = &[
     Pause(SHORT_DELAY),
     Text {
         x: 64,
@@ -645,6 +710,17 @@ static INSERT_COIN: &[ScriptItem] = &[
         s: "INSERT  COIN",
         typed: false,
     },
+];
+
+/// The extra C that makes "INSERT CCOIN" ($0BA6).
+static COIN_EXTRA_C: &[ScriptItem] = &[Text {
+    x: EXTRA_C_X,
+    y: EXTRA_C_Y,
+    s: "C",
+    typed: false,
+}];
+
+static COIN_TABLE: &[ScriptItem] = &[
     Text {
         x: 48,
         y: 144,
@@ -666,18 +742,70 @@ static INSERT_COIN: &[ScriptItem] = &[
     Pause(LONG_DELAY),
 ];
 
+/// An alien walks along the top to above the extra C ($1FD5) and shoots it.
+static COIN_SHOOT_C: &[ScriptItem] = &[
+    Walk {
+        imgs: &SQUID,
+        from: 2,
+        to: 116,
+        y: 40,
+    },
+    ShootC,
+    Pause(LONG_DELAY),
+];
+
+const EXTRA_C_X: i32 = 120;
+const EXTRA_C_Y: i32 = 112;
+/// The shot at the C ($1BC0): starts at Xr $9B / Yr $C8 after a 16-frame timer, then
+/// falls 1 px per frame. Its blow-up counter starts at 7.
+const C_SHOT_X: i32 = 123;
+const C_SHOT_Y: i32 = 48;
+const C_SHOT_DELAY: u32 = 16;
+const C_SHOT_BLOW: u32 = 7;
+
+fn splash_script(animated: bool) -> [&'static [ScriptItem]; 3] {
+    if animated {
+        [SPLASH_PLAY_UPSIDE_DOWN, SPLASH_TABLE, SPLASH_FIX_Y]
+    } else {
+        [SPLASH_PLAY, SPLASH_TABLE, &[]]
+    }
+}
+
+fn coin_script(animated: bool) -> [&'static [ScriptItem]; 4] {
+    if animated {
+        [COIN_HEADER, COIN_EXTRA_C, COIN_TABLE, COIN_SHOOT_C]
+    } else {
+        [COIN_HEADER, &[], COIN_TABLE, &[]]
+    }
+}
+
 const GAME_OVER_PLAYER: &str = "GAME OVER  PLAYER< >";
+
+/// Moves of the shot at the C until it first touches the C's pixels.
+fn c_shot_hit_step() -> u32 {
+    let mut c = Screen::new();
+    c.text(EXTRA_C_X, EXTRA_C_Y, "C");
+    (1..200)
+        .find(|&n| {
+            ALIEN_SHOTS[2][(n % 4) as usize]
+                .pixels()
+                .any(|(x, y)| c.get(C_SHOT_X + x, C_SHOT_Y + n as i32 + y))
+        })
+        .expect("the shot reaches the C")
+}
 
 fn item_frames(item: &ScriptItem) -> u32 {
     match item {
         Text { s, typed: true, .. } => s.len() as u32 * TYPE_FRAMES,
         Pause(n) => *n,
+        Walk { from, to, .. } => from.abs_diff(*to),
+        ShootC => C_SHOT_DELAY + c_shot_hit_step() + C_SHOT_BLOW,
         _ => 0,
     }
 }
 
-fn script_frames(script: &[ScriptItem]) -> u32 {
-    script.iter().map(item_frames).sum()
+fn script_frames(parts: &[&[ScriptItem]]) -> u32 {
+    parts.iter().flat_map(|p| p.iter()).map(item_frames).sum()
 }
 
 /// Characters of a typed message shown after `t` frames.
@@ -685,12 +813,13 @@ fn typed(text: &str, t: u32) -> &str {
     &text[..((t / TYPE_FRAMES) as usize + 1).min(text.len())]
 }
 
-fn render_script(s: &mut Screen, script: &[ScriptItem], t: u32) {
+fn render_script(s: &mut Screen, parts: &[&[ScriptItem]], t: u32) {
     let mut start = 0;
-    for item in script {
+    for item in parts.iter().flat_map(|p| p.iter()) {
         if t < start {
             break;
         }
+        let e = t - start;
         match item {
             Text {
                 x,
@@ -698,17 +827,43 @@ fn render_script(s: &mut Screen, script: &[ScriptItem], t: u32) {
                 s: text,
                 typed: is_typed,
             } => {
-                let shown = if *is_typed {
-                    typed(text, t - start)
-                } else {
-                    text
-                };
+                let shown = if *is_typed { typed(text, e) } else { text };
                 s.text(*x, *y, shown);
             }
             Spr { s: sp, x, y } => s.sprite(sp, *x, *y),
             Pause(_) => {}
+            Walk { imgs, from, to, y } => {
+                let dir = (to - from).signum();
+                let moves = from.abs_diff(*to);
+                let n = (e + 1).min(moves - 1);
+                let (first, cur) = (from + dir, from + dir * n as i32);
+                // Every earlier draw overwrote its cell, wiping the path behind it.
+                s.clear_rect(first.min(cur), *y, (cur - first).abs() + 16, 8);
+                let img = if n & 4 != 0 { &imgs[0] } else { &imgs[1] };
+                s.sprite(img, cur, *y);
+            }
+            Erase { x, y, w, h } => s.clear_rect(*x, *y, *w, *h),
+            ShootC => render_c_shot(s, e),
         }
         start += item_frames(item);
+    }
+}
+
+fn render_c_shot(s: &mut Screen, e: u32) {
+    if e < C_SHOT_DELAY {
+        return;
+    }
+    let hit = c_shot_hit_step();
+    let step = e - C_SHOT_DELAY + 1;
+    let n = step.min(hit);
+    let (x, y) = (C_SHOT_X, C_SHOT_Y + n as i32);
+    if step < hit + C_SHOT_BLOW - 3 {
+        s.sprite(&ALIEN_SHOTS[2][(n % 4) as usize], x, y);
+    } else if step < hit + C_SHOT_BLOW {
+        s.sprite(&ASHOT_EXPLODE, x - 2, y + 2);
+    } else {
+        // Done: the C is replaced by a space.
+        s.clear_rect(EXTRA_C_X, EXTRA_C_Y, 8, 8);
     }
 }
 
@@ -718,6 +873,8 @@ fn shot_hits_sprite(x: i32, y: i32, s: &Sprite, sx: i32, sy: i32) -> bool {
 
 pub struct Game {
     mode: Mode,
+    /// Whether this attract cycle uses the animated variants. Starts plain ($20EC = 1).
+    splash_animate: bool,
     demo: bool,
     demo_cmd: usize,
     /// Players 1 and 2, plus the demo player at index 2.
@@ -740,6 +897,7 @@ impl Game {
     pub fn new(hi_score: u32) -> Self {
         Game {
             mode: Mode::Splash { t: 0 },
+            splash_animate: false,
             demo: false,
             demo_cmd: 0,
             players: [PlayerData::new(), PlayerData::new(), PlayerData::new()],
@@ -800,14 +958,16 @@ impl Game {
         self.frame += 1;
         match self.mode {
             Mode::Splash { t } => {
-                if t >= script_frames(SPLASH) {
+                if t >= script_frames(&splash_script(self.splash_animate)) {
                     self.start_demo();
                 } else {
                     self.mode = Mode::Splash { t: t + 1 };
                 }
             }
             Mode::InsertCoin { t } => {
-                self.mode = if t >= script_frames(INSERT_COIN) {
+                self.mode = if t >= script_frames(&coin_script(self.splash_animate)) {
+                    // The next attract cycle uses the other variant ($0BDA).
+                    self.splash_animate = !self.splash_animate;
                     Mode::Splash { t: 0 }
                 } else {
                     Mode::InsertCoin { t: t + 1 }
@@ -1391,8 +1551,8 @@ impl Game {
         s.text(136, 240, &format!("CREDIT {:02}", self.credits));
 
         match self.mode {
-            Mode::Splash { t } => render_script(s, SPLASH, t),
-            Mode::InsertCoin { t } => render_script(s, INSERT_COIN, t),
+            Mode::Splash { t } => render_script(s, &splash_script(self.splash_animate), t),
+            Mode::InsertCoin { t } => render_script(s, &coin_script(self.splash_animate), t),
             Mode::WaitStart => {
                 s.text(96, 96, "PUSH");
                 let msg = if self.credits < 2 {
@@ -1875,7 +2035,7 @@ mod tests {
     #[test]
     fn attract_runs_demo_silently_then_insert_coin() {
         let mut g = Game::new(0);
-        run(&mut g, script_frames(SPLASH) + 2);
+        run(&mut g, script_frames(&splash_script(false)) + 2);
         assert!(g.demo);
         run(&mut g, 600);
         assert_eq!(g.drain_sounds().count(), 0);
@@ -1890,10 +2050,102 @@ mod tests {
         ));
     }
 
+    /// Runs the attract loop (without coins) until the given screen starts.
+    fn until_mode(g: &mut Game, want: impl Fn(&Mode) -> bool) {
+        for _ in 0..200_000 {
+            if want(&g.mode) {
+                return;
+            }
+            g.update(Input::default());
+            if g.demo {
+                g.kill_player(false); // keep the demo short
+            }
+        }
+        panic!("never reached the wanted mode");
+    }
+
+    #[test]
+    fn attract_alternates_plain_and_animated() {
+        let mut g = Game::new(0);
+        assert!(!g.splash_animate, "the first cycle is plain");
+        until_mode(&mut g, |m| matches!(m, Mode::InsertCoin { .. }));
+        until_mode(&mut g, |m| matches!(m, Mode::Splash { .. }));
+        assert!(g.splash_animate);
+        until_mode(&mut g, |m| matches!(m, Mode::InsertCoin { .. }));
+        until_mode(&mut g, |m| matches!(m, Mode::Splash { .. }));
+        assert!(!g.splash_animate);
+    }
+
+    #[test]
+    fn splash_alien_fixes_the_y() {
+        let parts = splash_script(true);
+        let end = script_frames(&parts) - 1;
+        let mut s = Screen::new();
+        // Before the fix: the upside-down Y.
+        let before = script_frames(&parts[..2]) - 1;
+        render_script(&mut s, &parts, before);
+        let mut upside = Screen::new();
+        upside.text(120, 64, "^");
+        for x in 120..128 {
+            for y in 64..72 {
+                assert_eq!(s.get(x, y), upside.get(x, y), "({x},{y}) before");
+            }
+        }
+        // After: the pushed-in Y's first five columns at x 120, nothing to its right.
+        render_script(&mut s, &parts, end);
+        for y in 64..72 {
+            for x in 120..125 {
+                assert_eq!(
+                    s.get(x, y),
+                    ALIEN_PUSHING_Y[0].px(x - 120, y - 64),
+                    "({x},{y})"
+                );
+            }
+            for x in 125..224 {
+                assert!(!s.get(x, y), "({x},{y}) should be clear");
+            }
+        }
+        assert!(s.get(96 + 1, 64 + 1), "PLA stays");
+    }
+
+    #[test]
+    fn coin_screen_shoots_the_extra_c() {
+        let parts = coin_script(true);
+        let shot_start = script_frames(&parts[..3]) + item_frames(&COIN_SHOOT_C[0]);
+        let mut s = Screen::new();
+        render_script(&mut s, &parts, shot_start);
+        let c_lit = |s: &Screen| (0..8).any(|dx| (0..8).any(|dy| s.get(120 + dx, 112 + dy)));
+        assert!(c_lit(&s), "the extra C is there before the shot");
+        render_script(&mut s, &parts, shot_start + item_frames(&ShootC));
+        assert!(!c_lit(&s), "the extra C is gone after the shot");
+        let hit = c_shot_hit_step();
+        assert!((55..75).contains(&hit), "shot falls about 60 px, got {hit}");
+    }
+
+    #[test]
+    fn walks_rest_one_pixel_short_of_their_target() {
+        let walk = &SPLASH_FIX_Y[0];
+        let Walk { from, to, y, .. } = walk else {
+            unreachable!()
+        };
+        let mut s = Screen::new();
+        render_script(
+            &mut s,
+            &[std::slice::from_ref(walk)],
+            item_frames(walk) + 10,
+        );
+        let lit: Vec<i32> = (0..W)
+            .filter(|&x| (0..8).any(|dy| s.get(x, y + dy)))
+            .collect();
+        // The squid is lit in cell columns 4..=11; it rests at x = to + 1.
+        assert_eq!(*lit.first().unwrap(), to + 1 + 4, "from {from}");
+        assert_eq!(*lit.last().unwrap(), to + 1 + 11);
+    }
+
     #[test]
     fn demo_scores_nothing() {
         let mut g = Game::new(0);
-        run(&mut g, script_frames(SPLASH) + 2);
+        run(&mut g, script_frames(&splash_script(false)) + 2);
         assert!(g.demo);
         g.add_score(100);
         assert_eq!(g.players[2].score, 0);
