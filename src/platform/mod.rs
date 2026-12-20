@@ -10,6 +10,21 @@ mod linux;
 #[cfg(target_os = "linux")]
 pub use linux::{open_window, run_audio};
 
+#[cfg(windows)]
+mod win32;
+#[cfg(windows)]
+pub use win32::{init, open_window, report_fatal, run_audio};
+
+/// Called first thing in main, before anything is printed.
+#[cfg(not(windows))]
+pub fn init() {}
+
+/// Reports an error that stops the game.
+#[cfg(not(windows))]
+pub fn report_fatal(msg: &str) {
+    eprintln!("space-invaders: {msg}");
+}
+
 pub type Result<T> = std::result::Result<T, Box<dyn Error>>;
 
 /// Game controls, identified by physical key position.
